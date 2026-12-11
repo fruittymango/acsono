@@ -334,6 +334,26 @@
       cursor: pointer;
     }
 
+    /* Signed-in user's Google photo, or their initial */
+    .account {
+      margin: 0 1rem 0 0;
+      align-items: center;
+      justify-content: center;
+      width: 1.75rem;
+      height: 1.75rem;
+      border-radius: 999px;
+      overflow: hidden;
+      flex: none;
+      background: var(--neutral-bg);
+      font-size: 0.85rem;
+    }
+
+    .account img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
     /* Page content scrolls inside .main like about.html */
     .jobs-scroll {
       display: block;
@@ -696,6 +716,7 @@
       <p class="logo">
         <a href="/"><span>acsono</span></a>
       </p>
+      <button id="accountBtn" class="theme-toggle account" type="button" hidden></button>
       <button id="themeBtn" class="theme-toggle" type="button">
         <span id="themeIcon" class="material-icons text-[1.4rem]" aria-hidden="true">light_mode</span>
       </button>
@@ -776,8 +797,8 @@
             </div>
           </div>
 
-          <p class="muted text-sm mt-6 leading-relaxed">Track target companies, applications, news and documents from
-            your job-search sheet. Sign in with a Google account that can edit it.</p>
+          <p class="muted text-sm mt-6 leading-relaxed">See new roles, keep track of your applications and get your
+            documents ready, all from your own Google Sheet. The first time, you'll choose which sheet to use.</p>
 
           <button id="signInBtn" class="gsi-btn mt-7" type="button" disabled>
             <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -797,7 +818,9 @@
 
           <ul class="mt-8 pt-5 space-y-2.5 text-xs faint" style="border-top: 1px solid var(--divider)">
             <li class="flex gap-2"><span class="material-icons text-[1rem]" aria-hidden="true">lock</span>
-              <span>Data stays in your Google Sheet and Drive. Nothing is stored on this site.</span></li>
+              <span>Your data stays in your Google Sheet and Drive. This site doesn't keep a copy.</span></li>
+            <li class="flex gap-2"><span class="material-icons text-[1rem]" aria-hidden="true">folder_shared</span>
+              <span>Only the sheets you choose and the files you upload here can be opened, nothing else in your Drive.</span></li>
             <li class="flex gap-2"><span class="material-icons text-[1rem]" aria-hidden="true">schedule</span>
               <span>Sessions last about an hour, then you'll be asked to sign in again.</span></li>
           </ul>
@@ -807,18 +830,14 @@
         <div class="hidden lg:block min-w-0" aria-hidden="true">
           <p class="label">What's inside</p>
           <ul class="signin-features mt-4 grid grid-cols-2 gap-x-8">
-            <li><span class="material-icons">dashboard</span>
-              <div><p>/ overview</p><span>New roles that still need you, and the latest finds.</span></div></li>
-            <li><span class="material-icons">handshake</span>
-              <div><p>/ contract &amp; freelance</p><span>Rate, duration and who's behind each lead.</span></div></li>
-            <li><span class="material-icons">campaign</span>
-              <div><p>/ outreach</p><span>Drafted messages to send yourself, with follow-ups.</span></div></li>
+            <li><span class="material-icons">work_outline</span>
+              <div><p>Roles</p><span>New openings that still need you, all in one list.</span></div></li>
+            <li><span class="material-icons">task_alt</span>
+              <div><p>Applications</p><span>What you've applied to, and where each one stands.</span></div></li>
             <li><span class="material-icons">description</span>
-              <div><p>/ documents</p><span>Your CV, cover letter and email templates.</span></div></li>
-            <li><span class="material-icons">apartment</span>
-              <div><p>/ companies</p><span>Your watchlist: priorities, careers pages, new additions.</span></div></li>
-            <li><span class="material-icons">newspaper</span>
-              <div><p>/ news</p><span>Funding, contracts and expansions at companies you follow.</span></div></li>
+              <div><p>Documents</p><span>Your CV, cover letter and application emails, ready to send.</span></div></li>
+            <li><span class="material-icons">table_chart</span>
+              <div><p>Your sheet</p><span>Everything saves to your Google Sheet, so you can work there too.</span></div></li>
           </ul>
         </div>
         </div>
@@ -1131,7 +1150,7 @@
     let accessToken = null;
     let spreadsheetId = ""; // the connected sheet
     let inFlight = 0; // Google requests running now
-    let user = null; // signed-in Google account: { displayName, emailAddress }
+    let user = null; // signed-in Google account: { displayName, emailAddress, photoLink }
     let knownSheets = []; // sheets this account has opened here before: { id, name }
     let pickerReady = null; // promise for the Picker library
     let driveGranted = false;
@@ -1389,6 +1408,8 @@
       knownSheets = [];
       $("connectUser").hidden = true;
       $("menuUser").hidden = true;
+      $("accountBtn").hidden = true;
+      $("accountBtn").replaceChildren();
       setSignInBusy(false);
       clearData();
       $("accessCheck").replaceChildren();
@@ -1438,7 +1459,7 @@
       // Drive only lists files this account has opened with this page.
       const query = encodeURIComponent("mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
       const [about, files] = await Promise.allSettled([
-        driveGet("/about?fields=user(displayName,emailAddress)"),
+        driveGet("/about?fields=user(displayName,emailAddress,photoLink)"),
         driveGet("/files?q=" + query + "&fields=files(id,name)&orderBy=name&pageSize=100"),
       ]);
       if (accessToken !== token) return; // signed out meanwhile
@@ -1451,11 +1472,30 @@
           $(id).textContent = who;
           $(id).hidden = false;
         }
+        renderAccount(who);
       }
       const id = chooseSheet();
       if (id) return openSheet(id);
       showConnect();
     }
+
+    // Photo in the top bar; pressing it opens the menu, where Sign out is.
+    function renderAccount(who) {
+      const name = user.displayName || user.emailAddress || "?";
+      const initial = el("span", { text: [...name][0].toUpperCase(), attrs: { "aria-hidden": "true" } });
+      const btn = $("accountBtn");
+      btn.title = who;
+      btn.setAttribute("aria-label", who + ". Open the menu");
+      btn.replaceChildren(initial);
+      btn.hidden = false;
+      const url = safeUrl(user.photoLink);
+      if (!url) return;
+      const img = el("img", { attrs: { alt: "", referrerpolicy: "no-referrer" } });
+      img.addEventListener("load", () => { if (initial.isConnected) btn.replaceChildren(img); });
+      img.src = url;
+    }
+
+    $("accountBtn").addEventListener("click", toggleMenu);
 
     function renderSheetChoices() {
       const others = knownSheets.filter((f) => !loaded || f.id !== spreadsheetId);
