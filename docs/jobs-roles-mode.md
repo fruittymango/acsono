@@ -23,6 +23,7 @@ Google's docs say Picker plus `drive.file` covers files the user picks. They **d
 1. The second user's account, or any account that has never signed in to this app, picks a sheet shared with it as editor.
 2. It reads the tab list and `Roles`, then writes one Notes cell.
 3. It signs out and in again, and reads the sheet without picking again.
+4. It signs in from a different browser, and the sheet opens without picking (Drive lists shared sheets).
 
 The owner's account can't prove this: it has already granted `spreadsheets`, and Google's token client includes earlier grants by default (`include_granted_scopes: true`). We set it to `false`.
 
@@ -31,9 +32,11 @@ If any step fails: stop and report. No wider scope without approval.
 ## Connecting a sheet
 
 - Scope becomes `drive.file` only. This narrows access, and adds no scope.
-- Sign in, then open the remembered sheet. None remembered, or 403/404: show the connect screen with **Use an existing sheet**.
-- The only thing stored is the sheet's ID, in `localStorage`. `drive.appdata` from the v2 plan isn't needed, since it would be an extra scope. Cost: pick once per device.
-- Picker view: spreadsheets, list mode, `setOwnedByMe` left unset. Its default isn't documented, so if shared sheets don't appear, add a second "Shared with me" view using `setOwnedByMe(false)`.
+- After sign-in, ask Drive who signed in and which sheets this account has already chosen here (`about.get` and `files.list`, both allowed by `drive.file`). Open the first that applies: the last one used in this browser, the only one, or the one named "<their Google name> Job Search". Otherwise list them.
+- None found, or 403/404: show the connect screen with **Use an existing sheet**. The first pick can't be skipped: until then Google doesn't let the app see the file, even by name.
+- Sheets shared with another user are named "<Full name> Job Search", so the Picker's shared view starts with that search.
+- The only thing stored is the sheet's ID, in `localStorage`. `drive.appdata` from the v2 plan isn't needed, since it would be an extra scope.
+- Picker views: spreadsheets in list mode, plus a "Shared with me" view using `setOwnedByMe(false)`.
 - **Switch sheet** goes in the menu. Signing out keeps the remembered ID, so signing in again doesn't mean picking again.
 
 ## Mode detection

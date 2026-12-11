@@ -743,6 +743,7 @@
           <span></span>
           <h2 id="menuAuthLabel">Sign in</h2>
         </button>
+        <p id="menuUser" class="wrap faint mt-4" hidden></p>
       </div>
       <div class="action-links">
         <a href="https://github.com/fruittymango" target="_blank">
@@ -832,6 +833,8 @@
           </div>
           <p class="muted text-sm mt-6 leading-relaxed">Choose the Google Sheet that holds your job search. It can be
             yours, or one shared with you that you can edit. This page can only open sheets you choose here.</p>
+          <p id="connectUser" class="faint text-xs mt-4 wrap" hidden></p>
+          <div id="sheetChoices" class="mt-6 flex flex-col items-start gap-2" hidden></div>
           <div class="mt-7 flex flex-wrap gap-2">
             <button id="pickBtn" class="btn btn-primary" type="button"><span
                 class="material-icons sm">folder_open</span>Use an existing sheet</button>
@@ -1041,6 +1044,7 @@
     // drive.file only reaches files this page uploads and sheets chosen in the Picker, not the rest of Drive.
     const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
     const SHEET_KEY = "jobs-sheet"; // localStorage key for the connected sheet's ID
+    const DRIVE_API = "https://www.googleapis.com/drive/v3";
     const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
     const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // simple multipart upload limit
     const API = "https://sheets.googleapis.com/v4/spreadsheets/";
@@ -1127,6 +1131,8 @@
     let accessToken = null;
     let spreadsheetId = ""; // the connected sheet
     let inFlight = 0; // Google requests running now
+    let user = null; // signed-in Google account: { displayName, emailAddress }
+    let knownSheets = []; // sheets this account has opened here before: { id, name }
     let pickerReady = null; // promise for the Picker library
     let driveGranted = false;
     let companyView = "active"; // key of the overview view (COMPANY_VIEWS)
@@ -1299,12 +1305,7 @@
           setAuthMessage("");
           $("menuAuthLabel").textContent = "Sign out";
           $("menuSwitchBtn").hidden = false;
-          if (!reconnecting) {
-            spreadsheetId = storedSheet();
-            if (!spreadsheetId) return showConnect();
-            showView("signedIn");
-            return loadAll();
-          }
+          if (!reconnecting) return findSheet();
           for (const [name, state] of docState) {
             if (!state.note) continue;
             docState.set(name, {
@@ -1384,6 +1385,11 @@
       accessToken = null;
       driveGranted = false;
       spreadsheetId = "";
+      user = null;
+      knownSheets = [];
+      $("connectUser").hidden = true;
+      $("menuUser").hidden = true;
+      setSignInBusy(false);
       clearData();
       $("accessCheck").replaceChildren();
       $("menuAuthLabel").textContent = "Sign in";
@@ -1393,11 +1399,73 @@
     }
 
     // ---- Connecting a sheet ----
-    // Only the sheet's ID is remembered, in this browser. Google remembers which
-    // files were chosen, so the Picker is needed once per sheet and device.
+    // Google remembers which sheets each account has chosen here, so the Picker is
+    // needed once per sheet. This browser also remembers the ID of the last one used.
 
     function storedSheet() {
       try { return localStorage.getItem(SHEET_KEY) || ""; } catch (e) { return ""; }
+    }
+
+    async function driveGet(path) {
+      const res = await fetch(DRIVE_API + path, { headers: { Authorization: "Bearer " + accessToken } });
+      if (res.status === 401) signOut("Your session expired. Sign in again.");
+      if (!res.ok) throw new ApiError("Google Drive returned an error (" + res.status + ").");
+      return res.json();
+    }
+
+    // A sheet shared with someone is named after them: "Jane Doe Job Search".
+    function isNamedForUser(name) {
+      const words = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      const person = words(user && user.displayName || "");
+      return person !== "" && words(name).startsWith(person + " job search");
+    }
+
+    // The sheet to open without asking; "" means show the connect screen.
+    function chooseSheet() {
+      const stored = storedSheet();
+      if (!knownSheets.length) return stored; // Drive listed nothing: try the last one used
+      if (knownSheets.some((f) => f.id === stored)) return stored;
+      if (knownSheets.length === 1) return knownSheets[0].id;
+      const named = knownSheets.filter((f) => isNamedForUser(f.name));
+      return named.length === 1 ? named[0].id : "";
+    }
+
+    // After sign-in: who is this, and which sheets have they already chosen here?
+    async function findSheet() {
+      const token = accessToken;
+      setSignInBusy(true);
+      $("signInLabel").textContent = "Finding your sheet…";
+      // Drive only lists files this account has opened with this page.
+      const query = encodeURIComponent("mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+      const [about, files] = await Promise.allSettled([
+        driveGet("/about?fields=user(displayName,emailAddress)"),
+        driveGet("/files?q=" + query + "&fields=files(id,name)&orderBy=name&pageSize=100"),
+      ]);
+      if (accessToken !== token) return; // signed out meanwhile
+      setSignInBusy(false);
+      user = about.status === "fulfilled" ? about.value.user : null;
+      knownSheets = files.status === "fulfilled" ? files.value.files || [] : [];
+      if (user) {
+        const who = "Signed in as " + [user.displayName, user.emailAddress].filter(Boolean).join(", ");
+        for (const id of ["connectUser", "menuUser"]) {
+          $(id).textContent = who;
+          $(id).hidden = false;
+        }
+      }
+      const id = chooseSheet();
+      if (id) return openSheet(id);
+      showConnect();
+    }
+
+    function renderSheetChoices() {
+      const others = knownSheets.filter((f) => !loaded || f.id !== spreadsheetId);
+      $("sheetChoices").hidden = !others.length;
+      $("sheetChoices").replaceChildren(...others.map((f) => {
+        const btn = el("button", { class: "btn max-w-full whitespace-normal", attrs: { type: "button" } },
+          [icon("table_chart"), el("span", { class: "wrap text-left", text: f.name })]);
+        btn.addEventListener("click", () => openSheet(f.id));
+        return btn;
+      }));
     }
 
     // kind: "info" (default), "warn" or "error"; empty text hides the notice.
@@ -1413,6 +1481,7 @@
       $("accessCheck").hidden = true;
       $("accessCheck").replaceChildren();
       $("connectBack").hidden = !loaded;
+      renderSheetChoices();
       showView("connect");
       if (PICKER_KEY === "PASTE_ME") {
         $("pickBtn").disabled = true;
@@ -1440,17 +1509,27 @@
       try {
         await loadPicker();
         if (!accessToken) return;
-        const sheets = () => new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
-          .setMode(google.picker.DocsViewMode.LIST);
+        const sheets = (label) => {
+          const view = new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
+            .setMode(google.picker.DocsViewMode.LIST);
+          if (view.setLabel) view.setLabel(label);
+          return view;
+        };
+        // Shared sheets are named "… Job Search", so start with that search.
+        const shared = sheets("Shared with me").setOwnedByMe(false);
+        shared.setQuery("Job Search");
         new google.picker.PickerBuilder()
           .setAppId(PICKER_APP_ID)
           .setDeveloperKey(PICKER_KEY)
           .setOAuthToken(accessToken)
           .setTitle("Choose your job-search sheet")
-          .addView(sheets())
-          .addView(sheets().setOwnedByMe(false)) // shared with me
+          .addView(sheets("Google Sheets"))
+          .addView(shared)
           .setCallback((data) => {
-            if (data.action === google.picker.Action.PICKED) openSheet(data.docs[0].id);
+            if (data.action !== google.picker.Action.PICKED) return;
+            const { id, name } = data.docs[0];
+            if (!knownSheets.some((f) => f.id === id)) knownSheets.push({ id, name });
+            openSheet(id);
           })
           .build()
           .setVisible(true);
