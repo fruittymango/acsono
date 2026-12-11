@@ -356,13 +356,13 @@
       justify-content: center;
       width: 2rem;
       border-radius: 999px;
-      overflow: hidden;
       background: var(--neutral-bg);
     }
 
     .account img {
       width: 100%;
       height: 100%;
+      border-radius: inherit;
       object-fit: cover;
     }
 
@@ -718,6 +718,55 @@
 
     .material-icons.sm {
       font-size: 1.1rem;
+    }
+
+    /* Phones and tablets: targets at least 44px tall, and 16px text in fields
+       because iOS zooms in on anything smaller. Doubled class beats Tailwind's text-sm. */
+    @media (max-width: 767px), (pointer: coarse) {
+      .field.field {
+        font-size: 16px;
+      }
+
+      .field,
+      .btn,
+      .tab,
+      .combo-list li,
+      .draft > summary {
+        min-height: 2.75rem;
+      }
+
+      .btn-sm {
+        padding: 0.3rem 0.9rem;
+        font-size: 0.85rem;
+      }
+
+      .combo-list li,
+      .draft > summary {
+        align-items: center;
+      }
+
+      .menu-content .pages button,
+      #menuPhoto {
+        min-height: 2.75rem;
+      }
+
+      #menuPhoto {
+        display: inline-flex;
+        align-items: center;
+      }
+
+      /* Bigger tap areas in the top bar without moving anything */
+      .theme-toggle,
+      .top-bar .menu {
+        position: relative;
+      }
+
+      .theme-toggle::after,
+      .top-bar .menu::after {
+        content: "";
+        position: absolute;
+        inset: -0.4rem -0.6rem;
+      }
     }
   </style>
 </head>
