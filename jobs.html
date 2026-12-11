@@ -160,6 +160,12 @@
       background-color: var(--fg);
     }
 
+    /* Keep Sign out reachable on short screens */
+    .menu-body .menu-content {
+      min-height: 0;
+      overflow-y: auto;
+    }
+
     /* Keep [hidden] working on elements that also get a display class */
     [hidden] {
       display: none !important;
@@ -729,6 +735,10 @@
             <h2>Connect</h2>
           </button>
         </a>
+        <button id="menuSwitchBtn" class="menu-item" type="button" hidden>
+          <span></span>
+          <h2>Switch sheet</h2>
+        </button>
         <button id="menuAuthBtn" class="menu-item" type="button" disabled>
           <span></span>
           <h2 id="menuAuthLabel">Sign in</h2>
@@ -766,7 +776,7 @@
           </div>
 
           <p class="muted text-sm mt-6 leading-relaxed">Track target companies, applications, news and documents from
-            your watchlist sheet. Sign in with the Google account that owns it.</p>
+            your job-search sheet. Sign in with a Google account that can edit it.</p>
 
           <button id="signInBtn" class="gsi-btn mt-7" type="button" disabled>
             <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -810,6 +820,25 @@
               <div><p>/ news</p><span>Funding, contracts and expansions at companies you follow.</span></div></li>
           </ul>
         </div>
+        </div>
+      </section>
+
+      <!-- Connect view: signed in, but no sheet chosen yet (or it can't be opened) -->
+      <section id="connect" class="hidden min-h-full flex items-center justify-center lg:justify-start py-6">
+        <div class="panel signin-card w-full max-w-md p-7 md:p-10">
+          <div class="flex items-center gap-3">
+            <span class="signin-mark" aria-hidden="true"><span class="material-icons">table_chart</span></span>
+            <h1 class="text-[1.35rem] leading-tight font-normal">Connect your sheet</h1>
+          </div>
+          <p class="muted text-sm mt-6 leading-relaxed">Choose the Google Sheet that holds your job search. It can be
+            yours, or one shared with you that you can edit. This page can only open sheets you choose here.</p>
+          <div class="mt-7 flex flex-wrap gap-2">
+            <button id="pickBtn" class="btn btn-primary" type="button"><span
+                class="material-icons sm">folder_open</span>Use an existing sheet</button>
+            <button id="connectBack" class="btn" type="button" hidden>Back to dashboard</button>
+          </div>
+          <p id="connectMsg" class="auth-msg mt-4" role="status" hidden></p>
+          <div id="accessCheck" class="mt-4 text-sm space-y-3" hidden></div>
         </div>
       </section>
 
@@ -1003,15 +1032,18 @@
     // OAuth 2.0 Web client ID from Google Cloud Console
     // (APIs & Services > Credentials). Paste it here.
     const CLIENT_ID = "151538073075-r8iua3efnqenb62nubjbmdpbe4a6qt85.apps.googleusercontent.com";
+    // API key for Google Picker, restricted to the Picker API and this site. It is public by design.
+    const PICKER_KEY = "PASTE_ME";
+    // Cloud project number, so files chosen in the Picker are granted to this app.
+    const PICKER_APP_ID = "151538073075";
     // =======================================================================
 
-    const SHEET_ID = "1PAIOjM6jF4UqJdmjUUZQJBcp0Zejwf2XtxVwNyIUM9M";
-    // drive.file only reaches files this page uploads (used for the CV), not the rest of Drive.
+    // drive.file only reaches files this page uploads and sheets chosen in the Picker, not the rest of Drive.
     const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-    const SCOPE = "https://www.googleapis.com/auth/spreadsheets " + DRIVE_SCOPE;
+    const SHEET_KEY = "jobs-sheet"; // localStorage key for the connected sheet's ID
     const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
     const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // simple multipart upload limit
-    const API = "https://sheets.googleapis.com/v4/spreadsheets/" + SHEET_ID;
+    const API = "https://sheets.googleapis.com/v4/spreadsheets/";
     const COMPANIES = "Companies";
     const RUN_LOG = "Run log";
 
@@ -1093,6 +1125,9 @@
 
     let tokenClient = null;
     let accessToken = null;
+    let spreadsheetId = ""; // the connected sheet
+    let inFlight = 0; // Google requests running now
+    let pickerReady = null; // promise for the Picker library
     let driveGranted = false;
     let companyView = "active"; // key of the overview view (COMPANY_VIEWS)
     let companies = [];
@@ -1244,7 +1279,9 @@
       }
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: CLIENT_ID,
-        scope: SCOPE,
+        scope: DRIVE_SCOPE,
+        // Leave out wider access granted to earlier versions of this page.
+        include_granted_scopes: false,
         callback: (resp) => {
           setSignInBusy(false);
           if (resp.error) {
@@ -1254,10 +1291,20 @@
           // Google lets people untick Drive on the consent screen; uploads then ask again.
           driveGranted = google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE);
           const reconnecting = !!accessToken;
+          if (!driveGranted && !reconnecting) {
+            setAuthMessage("Allow access to the Google Drive files you use with this page, then sign in again.", "error");
+            return;
+          }
           accessToken = resp.access_token;
           setAuthMessage("");
-          showSignedIn();
-          if (!reconnecting) return loadAll();
+          $("menuAuthLabel").textContent = "Sign out";
+          $("menuSwitchBtn").hidden = false;
+          if (!reconnecting) {
+            spreadsheetId = storedSheet();
+            if (!spreadsheetId) return showConnect();
+            showView("signedIn");
+            return loadAll();
+          }
           for (const [name, state] of docState) {
             if (!state.note) continue;
             docState.set(name, {
@@ -1294,15 +1341,13 @@
       }
     });
 
-    function showSignedIn() {
-      $("signedOut").classList.add("hidden");
-      $("signedIn").classList.remove("hidden");
-      $("menuAuthLabel").textContent = "Sign out";
+    // Shows one of the three views: "signedOut", "connect" or "signedIn".
+    function showView(name) {
+      for (const id of ["signedOut", "connect", "signedIn"]) $(id).classList.toggle("hidden", id !== name);
     }
 
-    function signOut(message) {
-      accessToken = null;
-      driveGranted = false;
+    // Forgets everything read from the connected sheet.
+    function clearData() {
       companyView = "active";
       loaded = false;
       companies = [];
@@ -1321,6 +1366,7 @@
       $("outreachMsg").hidden = true;
       $("outreachSearch").value = "";
       docs = [];
+      docsError = "";
       docState.clear();
       for (const key of Object.keys(emailFill)) delete emailFill[key];
       emailIndustry = "";
@@ -1332,10 +1378,140 @@
       $("search").value = "";
       $("manageSearch").value = "";
       closeAddForm();
-      $("signedIn").classList.add("hidden");
+    }
+
+    function signOut(message) {
+      accessToken = null;
+      driveGranted = false;
+      spreadsheetId = "";
+      clearData();
+      $("accessCheck").replaceChildren();
       $("menuAuthLabel").textContent = "Sign in";
-      $("signedOut").classList.remove("hidden");
+      $("menuSwitchBtn").hidden = true;
+      showView("signedOut");
       setAuthMessage(message, /expired/i.test(message || "") ? "warn" : "info");
+    }
+
+    // ---- Connecting a sheet ----
+    // Only the sheet's ID is remembered, in this browser. Google remembers which
+    // files were chosen, so the Picker is needed once per sheet and device.
+
+    function storedSheet() {
+      try { return localStorage.getItem(SHEET_KEY) || ""; } catch (e) { return ""; }
+    }
+
+    // kind: "info" (default), "warn" or "error"; empty text hides the notice.
+    function setConnectMessage(text, kind) {
+      const msg = $("connectMsg");
+      msg.textContent = text || "";
+      msg.className = "auth-msg mt-4" + (kind === "error" ? " is-error" : kind === "warn" ? " is-warn" : "");
+      msg.hidden = !text;
+    }
+
+    function showConnect(text, kind) {
+      setConnectMessage(text, kind);
+      $("accessCheck").hidden = true;
+      $("accessCheck").replaceChildren();
+      $("connectBack").hidden = !loaded;
+      showView("connect");
+      if (PICKER_KEY === "PASTE_ME") {
+        $("pickBtn").disabled = true;
+        if (!text) setConnectMessage("Set PICKER_KEY in jobs.html before choosing a sheet.", "error");
+        return;
+      }
+      loadPicker().catch(() => { }); // ready by the time the button is pressed
+    }
+
+    function loadPicker() {
+      if (pickerReady) return pickerReady;
+      pickerReady = new Promise((resolve, reject) => {
+        const script = el("script", { attrs: { src: "https://apis.google.com/js/api.js", async: "" } });
+        script.addEventListener("load", () => gapi.load("picker", { callback: resolve, onerror: reject }));
+        script.addEventListener("error", reject);
+        document.head.appendChild(script);
+      });
+      pickerReady.catch(() => { pickerReady = null; }); // allow another try
+      return pickerReady;
+    }
+
+    async function pickSheet() {
+      setConnectMessage("");
+      $("pickBtn").disabled = true;
+      try {
+        await loadPicker();
+        if (!accessToken) return;
+        const sheets = () => new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
+          .setMode(google.picker.DocsViewMode.LIST);
+        new google.picker.PickerBuilder()
+          .setAppId(PICKER_APP_ID)
+          .setDeveloperKey(PICKER_KEY)
+          .setOAuthToken(accessToken)
+          .setTitle("Choose your job-search sheet")
+          .addView(sheets())
+          .addView(sheets().setOwnedByMe(false)) // shared with me
+          .setCallback((data) => {
+            if (data.action === google.picker.Action.PICKED) openSheet(data.docs[0].id);
+          })
+          .build()
+          .setVisible(true);
+      } catch (err) {
+        setConnectMessage("Google's file chooser couldn't load. Check your connection and try again.", "error");
+      } finally {
+        $("pickBtn").disabled = false;
+      }
+    }
+
+    async function openSheet(id) {
+      // A save finds its row, then writes to it: never change sheets between the two.
+      if (inFlight) setConnectMessage("Finishing a save…");
+      while (inFlight) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!accessToken) return;
+      if (id !== spreadsheetId) clearData();
+      spreadsheetId = id;
+      try { localStorage.setItem(SHEET_KEY, id); } catch (e) { }
+      showView("signedIn");
+      loadAll();
+    }
+
+    $("pickBtn").addEventListener("click", pickSheet);
+    $("connectBack").addEventListener("click", () => showView("signedIn"));
+    $("menuSwitchBtn").addEventListener("click", () => {
+      toggleMenu();
+      showConnect();
+    });
+
+    // TEMPORARY access test for sheets that aren't watchlists; roles mode replaces it.
+    // Shows whether Google lets this page read and write a sheet somebody else owns.
+    async function showAccessCheck() {
+      showConnect();
+      const box = $("accessCheck");
+      const line = (text, bad) => box.appendChild(el("p", { class: "wrap " + (bad ? "error-text" : "muted"), text }));
+      box.hidden = false;
+      try {
+        const meta = await api("?fields=sheets.properties.title");
+        const tabs = meta.sheets.map((s) => s.properties.title);
+        line("Opened. Tabs: " + tabs.join(", "));
+        if (!tabs.includes("Roles")) return line("This doesn't look like a job-search sheet.", true);
+        const rows = await getRange("'Roles'!A:M");
+        line("Read Roles: " + Math.max(0, rows.length - 1) + " rows.");
+        const test = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Test a write" })]);
+        test.addEventListener("click", async () => {
+          test.disabled = true;
+          try {
+            // Writes the Notes heading back over itself, so nothing changes in the sheet.
+            const [[heading] = []] = await getRange("'Roles'!M1");
+            if (heading !== "Notes") throw new Error("Roles M1 isn't \"Notes\", so nothing was written.");
+            await writeCells([["'Roles'!M1", heading]]);
+            line("Write worked. Nothing in the sheet changed.");
+          } catch (err) {
+            if (accessToken) line("Write failed: " + err.message + (err.status ? " (" + err.status + ")" : ""), true);
+          }
+          test.disabled = false;
+        });
+        box.appendChild(test);
+      } catch (err) {
+        if (accessToken) line(err.message + (err.status ? " (" + err.status + ")" : ""), true);
+      }
     }
 
     // ---- Sheets API ----
@@ -1344,26 +1520,30 @@
 
     async function api(path, options) {
       if (!accessToken) throw new ApiError("Not signed in.");
-      const res = await fetch(API + path, {
-        ...options,
-        headers: {
-          Authorization: "Bearer " + accessToken,
-          "Content-Type": "application/json",
-        },
-      });
-      if (res.status === 401) {
-        signOut("Your session expired. Sign in again.");
-        throw new ApiError("Session expired.");
+      inFlight++;
+      try {
+        const res = await fetch(API + encodeURIComponent(spreadsheetId) + path, {
+          ...options,
+          headers: {
+            Authorization: "Bearer " + accessToken,
+            "Content-Type": "application/json",
+          },
+        });
+        if (res.status === 401) {
+          signOut("Your session expired. Sign in again.");
+          throw new ApiError("Session expired.");
+        }
+        if (!res.ok) {
+          const noAccess = res.status === 403 || res.status === 404;
+          const err = new ApiError(noAccess ? "This Google account can't open the sheet."
+            : "Google Sheets returned an error (" + res.status + ").");
+          err.status = res.status; // 400 when a range names a tab that doesn't exist
+          throw err;
+        }
+        return await res.json();
+      } finally {
+        inFlight--;
       }
-      if (res.status === 403 || res.status === 404) {
-        throw new ApiError("This Google account can't open the watchlist.");
-      }
-      if (!res.ok) {
-        const err = new ApiError("Google Sheets returned an error (" + res.status + ").");
-        err.status = res.status; // 400 when a range names a tab that doesn't exist
-        throw err;
-      }
-      return res.json();
     }
 
     function rangeParam(range) {
@@ -1481,7 +1661,12 @@
         renderAll();
       } catch (err) {
         if (!accessToken) return;
-        if (loaded) $("loadMsg").textContent = err.message;
+        if (err.status === 403 || err.status === 404) {
+          // Deleted, no longer shared, or chosen with a different Google account.
+          clearData();
+          showConnect(err.message + " Choose it again, or sign in with another account.", "warn");
+        } else if (!loaded && err.status === 400) showAccessCheck();
+        else if (loaded) $("loadMsg").textContent = err.message;
         else showLoadError(err.message);
       } finally {
         setLoading(false);
@@ -2769,6 +2954,7 @@
       }
       docState.set(name, { uploading: true });
       renderDocs();
+      inFlight++; // the sheet is written when the upload finishes
       try {
         const d = docs.find((x) => x.name === name);
         const id = d && driveFileId(d.link);
@@ -2788,6 +2974,8 @@
       } catch (err) {
         if (!accessToken) return;
         docState.set(name, { error: err.message });
+      } finally {
+        inFlight--;
       }
       renderDocs();
     }
