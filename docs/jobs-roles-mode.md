@@ -1,6 +1,6 @@
 # Jobs dashboard: roles mode
 
-Plan for letting `/jobs` open a second kind of sheet: a list of job postings (`Roles`) instead of a company watchlist (`Companies`). Builds on the [v2 plan](jobs-v2-multi-user.md). Status: approved; connect screen built, access gate next.
+Plan for letting `/jobs` open a second kind of sheet: a list of job postings (`Roles`) instead of a company watchlist (`Companies`). Builds on the [v2 plan](jobs-v2-multi-user.md). Status: approved; commits 1-5 built, and 1-4 live. The access gate below is still to be run.
 
 ## Where the code is today
 
@@ -205,8 +205,5 @@ Made:
 
 1. **Scope:** everyone moves to `drive.file`.
 2. **CV location:** the second user's CV stays private in their own Drive.
-
-Needed:
-
-3. **Print and Download Word.** Should these also be off while a placeholder is left? Recommended, because a downloaded letter is as easy to send as a copied one.
-4. **Gmail on a phone.** Gmail's compose link is meant for desktop and may not fill in the draft on a phone. If test 15 shows that, add an "Open in mail app" button? Recommended only if it fails.
+3. **Print and Download Word** are also off while a placeholder is left (roles mode).
+4. **Gmail on a phone:** add an "Open in mail app" button only if test 15 shows that Gmail fails there.

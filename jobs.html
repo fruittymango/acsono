@@ -932,6 +932,7 @@
           <nav id="tabStrip" class="tab-strip relative flex gap-x-6 overflow-x-auto min-w-0" role="tablist" aria-label="Dashboard sections">
             <button id="tabbtn-roles" class="tab" type="button" role="tab" data-tab="roles" hidden>/ roles<span
                 id="count-roles" class="count"></span></button>
+            <button id="tabbtn-facts" class="tab" type="button" role="tab" data-tab="facts" hidden>/ facts</button>
             <button id="tabbtn-overview" class="tab" type="button" role="tab" data-tab="overview">/ overview</button>
             <button id="tabbtn-contracts" class="tab" type="button" role="tab" data-tab="contracts">/ contract &amp;
               freelance<span id="count-contracts" class="count"></span></button>
@@ -942,6 +943,7 @@
                 id="count-companies" class="count"></span></button>
             <button id="tabbtn-news" class="tab" type="button" role="tab" data-tab="news">/ news<span id="count-news"
                 class="count"></span></button>
+            <button id="tabbtn-profile" class="tab" type="button" role="tab" data-tab="profile" hidden>/ profile</button>
           </nav>
           <div class="flex items-center gap-3 flex-none">
             <span id="loadMsg" class="text-xs faint" role="status"></span>
@@ -966,6 +968,19 @@
           <div id="roleCount" class="text-xs faint px-1"></div>
           <div id="roleMsg" class="text-sm px-1 flex flex-wrap items-center gap-2" role="status"></div>
           <ul id="rolesList" class="space-y-3"></ul>
+        </section>
+
+        <section id="tab-facts" role="tabpanel" class="space-y-3" hidden>
+          <p class="text-sm muted wrap px-1">What applications can say about you. To change anything here, edit the Facts tab in
+            the sheet.</p>
+          <ul id="factsList" class="space-y-3"></ul>
+        </section>
+
+        <section id="tab-profile" role="tabpanel" class="space-y-3" hidden>
+          <div id="profileStatus"></div>
+          <p class="text-sm muted wrap px-1">What the scheduled search looks for. To change anything else here, edit the Profile
+            tab in the sheet.</p>
+          <ul id="profileList" class="panel divided"></ul>
         </section>
 
         <section id="tab-overview" role="tabpanel" class="space-y-5">
@@ -1172,11 +1187,12 @@
     const CHECK_OUTCOMES = ["Has other openings", "No other openings"];
     const TABS = ["overview", "contracts", "outreach", "documents", "companies", "news"];
     const TAB_LABELS = {
-      roles: "Roles",
+      roles: "Roles", facts: "Facts", profile: "Profile",
       overview: "Overview", contracts: "Contract & freelance", outreach: "Outreach",
       documents: "Documents", companies: "Companies", news: "News",
     };
-    const ALL_TABS = ["roles", ...TABS];
+    const ROLES_TABS = ["roles", "facts", "profile"]; // for a sheet with Roles but no Companies
+    const ALL_TABS = ["roles", "facts", ...TABS, "profile"];
     const DOCUMENTS = "Documents";
     // Documents columns A-H
     const DOC = { name: 0, kind: 1, link: 2, subject: 3, body: 4, updated: 5, notes: 6, industry: 7 };
@@ -1250,6 +1266,9 @@
     const ROLE_COMMUTE = [["near", "Near a station"], ["relocation", "Needs relocation"], ["unclear", "Commute unclear"]];
     const CLOSING_SOON_DAYS = 7;
     const SEARCH_LOG = "Search log"; // one row per run of the scheduled search
+    const PROFILE = "Profile"; // search settings, one per row
+    const FACTS = "Facts"; // what may be claimed in an application; never written
+    const SEARCH_STATUSES = ["Active", "Paused"];
     const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
     let tokenClient = null;
@@ -1283,6 +1302,9 @@
     let roleSoonOnly = false;
     let roleMoved = null; // { key, title, from, to } after a status change took a role off the list, or { error }
     const roleState = new Map(); // roleKey -> { saving, error, draft, base, conflict }
+    let profile = { rows: [], error: "" }; // rows: { setting, value, notes }
+    let facts = { rows: [], error: "" }; // rows: { claim, detail, source, limits, status }
+    let profileState = {}; // { saving, error } for changing the search status
     let contractFilter = "open";
     const contractState = new Map(); // logKey -> { saving, error }
 
@@ -1498,6 +1520,9 @@
       lastSearch = null;
       roleState.clear();
       roleMoved = null;
+      profile = { rows: [], error: "" };
+      facts = { rows: [], error: "" };
+      profileState = {};
       resetRoleFilters();
       $("lastSearch").hidden = true;
       setSections(TABS);
@@ -1505,7 +1530,8 @@
         "count-companies", "count-news", "count-contracts", "manageList", "manageCount", "manageMsg", "addMsg",
         "docList", "docQuick", "emailTemplate", "emailCompany", "emailIndustry", "emailFields", "emailMsg",
         "quickFilters", "viewHint", "contractFilters", "outreachList", "outreachChips", "outreachCount", "outreachMsg", "count-outreach",
-        "rolesList", "roleCount", "count-roles", "lastSearch", "roleMsg"]) $(id).replaceChildren();
+        "rolesList", "roleCount", "count-roles", "lastSearch", "roleMsg",
+        "factsList", "profileList", "profileStatus"]) $(id).replaceChildren();
       $("outreachMsg").hidden = true;
       $("outreachSearch").value = "";
       docs = [];
@@ -1812,6 +1838,8 @@
 
     function showSkeletons() {
       $("rolesList").replaceChildren(skeletonCard(), skeletonCard(), skeletonCard());
+      $("factsList").replaceChildren(skeletonCard(), skeletonCard());
+      $("profileList").replaceChildren(...skeletonFeed(4));
       $("summary").replaceChildren(skeletonTile("col-span-2"), skeletonTile(), skeletonTile(),
         skeletonTile("col-span-2 lg:col-span-1"), skeletonTile("col-span-2 lg:col-span-1"));
       $("findings").replaceChildren(...skeletonFeed(5));
@@ -1838,6 +1866,8 @@
         $("rolesList").replaceChildren(el("li", { class: "panel p-4 flex flex-wrap items-center justify-between gap-3" }, [
           el("span", { class: "text-sm error-text wrap", text: message }), retry,
         ]));
+        $("factsList").replaceChildren();
+        $("profileList").replaceChildren();
         return;
       }
       $("summary").replaceChildren(el("div", { class: "panel p-4 col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3" }, [
@@ -1871,6 +1901,8 @@
       [ROLES]: ["Date found", "Role", "Employer", "Via", "Location", "Salary", "Posted", "Closing date", "Fit",
         "Why it fits / main gap", "Link", "Status", "Notes"],
       [SEARCH_LOG]: ["Date", "Sources checked", "New roles added", "Notes"],
+      [PROFILE]: ["Setting", "Value", "Notes"],
+      [FACTS]: ["Claim", "Detail", "Source", "Use limits", "Status"],
     };
 
     async function sheetTabs() {
@@ -1891,13 +1923,13 @@
     }
 
     // Reading or writing by column is only safe when the headings are where we expect.
-    function checkHeaders(tab, range) {
+    function checkHeaders(tab, range, next) {
       const row = range && range.values && range.values[0] || [];
       HEADERS[tab].forEach((want, i) => {
         const found = cell(row, i);
         if (headingName(found) === headingName(want)) return;
         throw new SheetError("In the " + tab + " tab, column " + String.fromCharCode(65 + i) + " should be \"" + want +
-          "\" but is " + (found ? "\"" + found + "\"" : "empty") + ". Fix it in the sheet, then choose the sheet again.");
+          "\" but is " + (found ? "\"" + found + "\"" : "empty") + ". Fix it in the sheet, then " + (next || "choose the sheet again") + ".");
       });
     }
 
@@ -1937,13 +1969,13 @@
         const mode = detectMode(tabs);
         if (!mode) throw new SheetError("This doesn't look like a job-search sheet: it has no Companies or Roles tab.");
         const hasRoles = tabs.includes(ROLES);
-        setSections(mode === "roles" ? ["roles"] : hasRoles ? ALL_TABS : TABS);
+        setSections(mode === "roles" ? ROLES_TABS : hasRoles ? ["roles", ...TABS] : TABS);
         if (!loaded) {
           setModeLoading(false);
           showSkeletons();
         }
         if (mode === "watchlist") await loadWatchlist(tabs);
-        if (mode === "roles") await loadRoles(tabs);
+        if (mode === "roles") await Promise.all([loadRoles(tabs), loadProfile(tabs), loadFacts(tabs)]);
         else if (hasRoles) await tryLoadRoles(tabs);
         $("loadMsg").textContent = "";
         loaded = true;
@@ -2001,6 +2033,8 @@
 
     function renderAll() {
       if (sections.includes("roles")) renderRoles();
+      if (sections.includes("facts")) renderFacts();
+      if (sections.includes("profile")) renderProfile();
       if (!sections.includes("overview")) return;
       renderSummary();
       renderFeeds();
@@ -2963,7 +2997,7 @@
 
     async function findRoleRow(r) {
       const rows = await getRange(quoted(ROLES) + "!A:M");
-      checkHeaders(ROLES, { values: rows });
+      checkHeaders(ROLES, { values: rows }, "refresh");
       const want = normLink(r.link);
       const sameRole = (x) => x.employer === r.employer && x.role === r.role && x.date === r.date;
       let matches = rows.map((row, i) => ({ ...toRole(row), rowNumber: i + 1 })).slice(1)
@@ -2988,12 +3022,16 @@
         roleState.set(key, { ...roleState.get(key), saving: false });
       } catch (err) {
         if (!accessToken) return; // signed out on 401
-        const error = err.status === 403 ? "This Google account can't change the sheet. Ask its owner for edit access." : err.message;
+        const error = saveError(err);
         roleState.set(key, { ...roleState.get(key), saving: false, error });
         // An undo can fail for a role whose card isn't on show.
         if (!visibleRoles().some((x) => roleKey(x) === key)) roleMoved = { error };
       }
       renderRoles();
+    }
+
+    function saveError(err) {
+      return err.status === 403 ? "This Google account can't change the sheet. Ask its owner for edit access." : err.message;
     }
 
     // A refresh may have replaced the role while it was saving.
@@ -3030,6 +3068,133 @@
         updateRole(key, { notes: draft });
         roleState.set(key, { saving: true });
       });
+    }
+
+    // ---- Facts and Profile tabs, in a sheet with Roles ----
+
+    // A problem in one of these tabs only affects its own section.
+    async function loadTab(tabs, tab, columns, toItem) {
+      if (!tabs.includes(tab)) return { rows: [], error: "This sheet has no " + tab + " tab." };
+      try {
+        const rows = await getRange(quoted(tab) + "!" + columns);
+        checkHeaders(tab, { values: rows }, "refresh");
+        return { rows: rows.slice(1).map(toItem), error: "" };
+      } catch (err) {
+        if (!accessToken) throw err;
+        return { rows: [], error: err instanceof SheetError ? err.message : "Couldn't read the " + tab + " tab: " + err.message };
+      }
+    }
+
+    async function loadProfile(tabs) {
+      const result = await loadTab(tabs, PROFILE, "A:C",
+        (row) => ({ setting: cell(row, 0), value: cell(row, 1), notes: cell(row, 2) }));
+      result.rows = result.rows.filter((p) => p.setting);
+      profile = result;
+    }
+
+    async function loadFacts(tabs) {
+      const result = await loadTab(tabs, FACTS, "A:E",
+        (row) => ({ claim: cell(row, 0), detail: cell(row, 1), source: cell(row, 2), limits: cell(row, 3), status: cell(row, 4) }));
+      result.rows = result.rows.filter((f) => f.claim || f.detail);
+      facts = result;
+    }
+
+    function isSearchStatus(p) {
+      return p.setting.toLowerCase() === "status";
+    }
+
+    function tabMessage(text, isError) {
+      return el("li", { class: "p-4 text-sm wrap " + (isError ? "error-text" : "muted"), text });
+    }
+
+    // "Label: value", keeping line breaks from the sheet.
+    function labelledLine(label, value) {
+      return value ? el("p", { class: "text-sm wrap", attrs: { style: "white-space: pre-line" } }, [
+        el("span", { class: "faint", text: label + ": " }), el("span", { text: value }),
+      ]) : null;
+    }
+
+    function renderFacts() {
+      if (facts.error || !facts.rows.length) {
+        const message = tabMessage(facts.error || "The Facts tab is empty.", !!facts.error);
+        message.classList.add("panel");
+        $("factsList").replaceChildren(message);
+        return;
+      }
+      $("factsList").replaceChildren(...facts.rows.map((f) => {
+        const source = safeUrl(f.source);
+        return el("li", { class: "panel p-4 space-y-2" }, [
+          f.claim ? el("h2", { class: "text-[1.05rem] font-normal wrap", text: f.claim }) : null,
+          f.status ? el("div", {}, [shortChip(f.status)]) : null,
+          f.detail ? el("p", { class: "text-sm wrap", attrs: { style: "white-space: pre-line" }, text: f.detail }) : null,
+          labelledLine("Use limits", f.limits),
+          source ? el("div", {}, [extLink(source, "Source", "open_in_new")]) : labelledLine("Source", f.source),
+        ]);
+      }));
+    }
+
+    function renderProfile() {
+      $("profileStatus").replaceChildren(...(profile.error ? [] : [searchStatusCard()]));
+      const rows = profile.rows.filter((p) => !isSearchStatus(p));
+      if (profile.error || !rows.length) {
+        $("profileList").replaceChildren(tabMessage(profile.error || "The Profile tab has no other settings.", !!profile.error));
+        return;
+      }
+      $("profileList").replaceChildren(...rows.map((p) => el("li", { class: "px-4 py-3 space-y-0.5" }, [
+        el("p", { class: "text-xs faint wrap", text: p.setting }),
+        el("p", { class: "text-sm wrap " + (p.value ? "" : "muted"), attrs: { style: "white-space: pre-line" }, text: p.value || "not set" }),
+        p.notes ? el("p", { class: "text-xs muted wrap", attrs: { style: "white-space: pre-line" }, text: p.notes }) : null,
+      ])));
+    }
+
+    function searchStatusCard() {
+      const found = profile.rows.filter(isSearchStatus);
+      const card = (children) => el("div", { class: "panel p-4 space-y-2" }, children);
+      if (found.length !== 1) {
+        return card([el("p", { class: "text-sm error-text wrap", text: statusRowProblem(found.length) })]);
+      }
+      const value = SEARCH_STATUSES.find((s) => s.toLowerCase() === found[0].value.toLowerCase()) || found[0].value;
+      const select = el("select", { class: "field status-menu max-w-full", attrs: { id: "searchStatus" } });
+      // Anything else in the sheet is shown as it is until one of the two is chosen.
+      for (const s of SEARCH_STATUSES.includes(value) ? SEARCH_STATUSES : [value, ...SEARCH_STATUSES]) {
+        select.appendChild(el("option", { text: s || "not set", attrs: { value: s } }));
+      }
+      select.value = value;
+      select.disabled = !!profileState.saving;
+      select.addEventListener("change", () => setSearchStatus(select.value));
+      return card([
+        el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, [
+          el("label", { class: "text-sm", text: "Scheduled search", attrs: { for: "searchStatus" } }), select,
+        ]),
+        found[0].notes ? el("p", { class: "text-xs muted wrap", attrs: { style: "white-space: pre-line" }, text: found[0].notes }) : null,
+        profileState.saving ? el("p", { class: "faint text-xs", text: "Saving…", attrs: { role: "status" } })
+          : profileState.error ? el("p", { class: "text-xs error-text wrap", text: profileState.error, attrs: { role: "alert" } }) : null,
+      ]);
+    }
+
+    function statusRowProblem(count) {
+      return count ? "The Profile tab has more than one Status row, so the status can't be changed here. Remove the extra one, then refresh."
+        : "The Profile tab has no Status row, so the status can't be changed here.";
+    }
+
+    // The only Profile cell the dashboard writes: the value (B) in the one Status row.
+    async function setSearchStatus(status) {
+      if (profileState.saving || !SEARCH_STATUSES.includes(status)) return;
+      profileState = { saving: true };
+      renderProfile();
+      try {
+        const rows = await getRange(quoted(PROFILE) + "!A:C");
+        checkHeaders(PROFILE, { values: rows }, "refresh");
+        const found = rows.map((row, i) => ({ setting: cell(row, 0), rowNumber: i + 1 })).slice(1).filter(isSearchStatus);
+        if (found.length !== 1) throw new Error(statusRowProblem(found.length));
+        await writeCells([[quoted(PROFILE) + "!B" + found[0].rowNumber, status]]);
+        for (const p of profile.rows) if (isSearchStatus(p)) p.value = status;
+        profileState = {};
+      } catch (err) {
+        if (!accessToken) return; // signed out on 401
+        profileState = { error: saveError(err) };
+      }
+      renderProfile();
     }
 
     // ---- Outreach tab: prospects found by the outreach skill ----
