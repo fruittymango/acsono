@@ -322,30 +322,42 @@
       transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
     }
 
-    /* Keep the theme toggle right next to "menu" */
+    /* Top bar: photo, theme toggle and menu share one centre line and even gaps */
+    .top-bar .logo,
+    .top-bar .menu,
+    .theme-toggle {
+      display: flex;
+      align-items: center;
+      align-self: flex-start;
+      height: 2rem;
+      line-height: 1;
+    }
+
     .top-bar .menu {
       flex: 0 0 auto;
     }
 
+    .top-bar .menu li {
+      list-style: none;
+    }
+
+    .top-bar .menu .material-icons {
+      display: block;
+    }
+
     .theme-toggle {
-      display: flex;
-      align-self: flex-start;
-      margin: 0.15rem 2rem 0 0;
+      flex: none;
+      margin: 0 1.25rem 0 0;
       cursor: pointer;
     }
 
     /* Signed-in user's Google photo, or their initial */
     .account {
-      margin: 0 1rem 0 0;
-      align-items: center;
       justify-content: center;
-      width: 1.75rem;
-      height: 1.75rem;
+      width: 2rem;
       border-radius: 999px;
       overflow: hidden;
-      flex: none;
       background: var(--neutral-bg);
-      font-size: 0.85rem;
     }
 
     .account img {
