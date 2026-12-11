@@ -70,12 +70,15 @@ function detectMode(tabs) {
 | `gisLoaded`, `signOut` | New scope; clear the new state on sign-out. |
 | `loadAll` | Detect mode first, then call `loadWatchlist` (today's body, moved unchanged) or `loadRoles`. |
 | `renderAll`, `showTab`, `showSkeletons`, `showLoadError` | Follow the sections for the mode. Neutral placeholders until the mode is known. |
-| `renderComposerOptions`, `pickCompany` | In roles mode, list roles instead of companies. |
+| `renderComposerOptions` | In roles mode, list roles instead of companies. The paragraph picker is already built from the sheet's Industry values, so it doesn't change. |
+| `autoFill`, `updateEmailActions` | Roles mode: Profile values, and no sending while a placeholder is left. |
+| `docRow`, `renderComposer` | Roles mode: link changes on the CV row only, no template editing. |
 | `letterTitle` | Name from Profile in roles mode; it's hard-coded today. |
+| Menu | Follows the sections for the mode. |
 | `uploadDoc` | Replace a Drive file only if the signed-in user owns it, otherwise upload a new copy to their own Drive. |
 | Sign-in text | "The account that owns it" is wrong for a shared sheet. |
 
-New: `pickSheet`, `detectMode`, `checkHeaders`, `loadRoles`, `renderRoles`, `roleCard`, `findRoleRow`, `updateRole`, `loadProfile`, `setProfileStatus`, `renderFacts`.
+New: `pickSheet`, `detectMode`, `checkHeaders`, `loadRoles`, `renderRoles`, `roleCard`, `findRoleRow`, `updateRole`, `loadProfile`, `setProfileStatus`, `renderFacts`, `draftForRole`, `suggestParagraph`.
 
 ## Roles view
 
@@ -86,15 +89,52 @@ New: `pickSheet`, `detectMode`, `checkHeaders`, `loadRoles`, `renderRoles`, `rol
 - **Notes drafts** are kept in memory, so a refresh or filter change doesn't lose what's being typed.
 - **Empty state:** new roles come Mondays and Thursdays, plus "Last search" from `Search log` (left out if that tab doesn't exist yet).
 
+## Documents in roles mode
+
+One set of code for both modes. The differences below apply to roles mode only; the watchlist's Documents stays as it is.
+
+**Drafting from a role.** Each role card gets **Draft application**, which opens the composer on the Email template. Switching to the cover letter keeps what was filled in.
+
+| Placeholder | Filled with |
+|---|---|
+| `[job title]`, `[Company]` | Role, Employer |
+| `[Name]` | "Hiring Manager" until something is typed |
+| `[industry paragraph]` | Suggested from the role title, changeable |
+| `[Your name]` | Profile `Full name`, else `Candidate` |
+| `[Your email]`, `[Your phone]` | Profile `Email`, `Phone` |
+| `[Signature]` | Profile `Signature`, else "Kind regards," and the name on a new line |
+
+- A Profile key that's missing or blank leaves its placeholder in the text. Keys match whatever their capitals; if one appears twice, the first with a value wins.
+- `[Signature]` gets no input field, because a one-line field would lose its line break.
+
+**Suggested paragraph.** The first rule that matches the title, and only if the sheet has that Industry value:
+
+| Title contains | Paragraph |
+|---|---|
+| "payroll" | Payroll |
+| "HR" as a whole word, "human resource" | HR administration |
+| "bookkeep", "accounts", "compliance" | Bookkeeping and admin |
+
+No match: nothing is chosen, and the draft can't be sent until one is. `INDUSTRY_HINTS` isn't used here, since its guesses are for the watchlist's industries.
+
+**Starting a draft clears the last one.** Today, typed values carry over from one company to the next. With a role that could send one employer's details to another, so **Draft application**, or choosing another role, clears the fields and paragraph first.
+
+**Unfilled placeholders.** While any `[...]` is left in the subject or body, every way out is off: Copy subject, Copy body, Open in Gmail, Print and Download Word. The message lists what's left, and the empty fields are outlined. (A text box can't highlight single words inside it.)
+
+- The sentence after `[one concrete thing from the ad]` isn't in brackets, so it can't be checked. A reminder under the field covers it.
+
+**Read-only templates.** Edit template is hidden. The CV row keeps Upload CV and Update link, which write Link (C) and Updated (F). No other row has buttons that write.
+
 ## Write rules
 
-The dashboard writes three things in roles mode (besides Documents, which keeps its current rules):
+The dashboard writes these in roles mode:
 
 | Write | Cell | Row found by |
 |---|---|---|
 | Role status | `Roles!L` | Link, or Employer + Role + Date found if Link is empty |
 | Role notes | `Roles!M` | Same |
 | Paused/Active | `Profile!B` | The one row with `Status` in column A |
+| CV link and date | `Documents!C`, `Documents!F` | Name |
 
 For every write:
 
@@ -102,7 +142,7 @@ For every write:
 2. Find the row. If several share a Link (a general careers page, say), narrow by Employer + Role + Date found.
 3. Not exactly one match: write nothing, show an error.
 4. Notes only: if the cell changed since it was loaded, write nothing, keep the draft and show the sheet's version.
-5. Write that one cell as plain text (`RAW`).
+5. Write only the cells in the table, as plain text (`RAW`).
 
 Known limit, same as today: a re-sort in the moment between steps 2 and 5 could hit the wrong row.
 
@@ -111,7 +151,7 @@ Known limit, same as today: a re-sort in the moment between steps 2 and 5 could 
 No local tests are added to the repo. Checked in a browser against a fake Sheets API, then on two real sample sheets:
 
 - **Sample A, watchlist:** the five tabs the owner's sheet has (Companies, Run log, Documents, Facts, Outreach).
-- **Sample B, roles:** Profile, Facts, Roles, Search log. Roles has about 10 rows: every status, blank status, direct and agency, all three commute notes, closing soon / past / blank / ambiguous, no link, two rows sharing a link, a `javascript:` link and HTML in a note.
+- **Sample B, roles:** Profile, Facts, Roles, Search log, and Documents with an empty CV row, an email, a cover letter and three paragraphs. Roles has about 10 rows: every status, blank status, direct and agency, all three commute notes, closing soon / past / blank / ambiguous, no link, two rows sharing a link, a `javascript:` link and HTML in a note.
 
 | # | Test | Expected |
 |---|---|---|
@@ -129,7 +169,15 @@ No local tests are added to the repo. Checked in a browser against a fake Sheets
 | 12 | Expired session; access removed | Sign-in message; connect screen |
 | 13 | Upload where the CV link is someone else's file | New file in own Drive |
 | 14 | 375px wide, light and dark | No sideways scroll |
-| 15 | Real phone: Picker, status change | Works |
+| 15 | Real phone: Picker, status change, Open in Gmail | Works |
+| 16 | Roles sheet with Documents, and without | Section shows; "add a Documents tab" |
+| 17 | Industry values the code has no hints for | Listed in the picker; nothing guessed |
+| 18 | Profile with and without Full name, Phone, Signature | Fallbacks above; missing phone blocks sending |
+| 19 | Titles: one per rule, one matching two, one matching none ("Threshold clerk" mustn't match HR) | First rule wins; none means no paragraph |
+| 20 | Draft role A, type details, draft role B | Nothing from A remains |
+| 21 | One placeholder left, in subject then body | All five ways out are off; they come back once it's filled |
+| 22 | Roles mode: template and CV rows | Only the CV row can be changed; right row after a re-sort |
+| 23 | Watchlist Documents, before and after | Identical, including sending with placeholders left and editing templates |
 
 ## Commits
 
@@ -137,7 +185,9 @@ No local tests are added to the repo. Checked in a browser against a fake Sheets
 2. Mode detection and header checks; watchlist loading moved, not changed. Run test 1.
 3. Roles view, read-only.
 4. Status and Notes writes.
-5. Profile, Facts and Documents in roles mode.
+5. Profile and Facts.
+6. Documents in roles mode: read-only templates, CV row.
+7. Draft application: prefill, Profile placeholders, sending blocked while any are left. Run test 23.
 
 All on `roles-mode`. No merge or deploy.
 
@@ -149,7 +199,14 @@ All on `roles-mode`. No merge or deploy.
 
 Watch for: `jobs.html` sends no referrer, which may make Google reject a website-restricted key. If so, the fix is a one-line referrer policy change, raised before making it.
 
-## Decisions needed
+## Decisions
 
-1. **Scope.** Move everyone to `drive.file`? Recommended. The owner picks their sheet once per device, and the app can no longer reach their other sheets. Keeping `spreadsheets` instead avoids that one pick, but asks the second user for access to every sheet they have.
-2. **CV location.** The second user's uploaded CV will be private in their own Drive, so a scheduled task running on the owner's account can't read it unless they share it. Fine for now?
+Made:
+
+1. **Scope:** everyone moves to `drive.file`.
+2. **CV location:** the second user's CV stays private in their own Drive.
+
+Needed:
+
+3. **Print and Download Word.** Should these also be off while a placeholder is left? Recommended, because a downloaded letter is as easy to send as a copied one.
+4. **Gmail on a phone.** Gmail's compose link is meant for desktop and may not fill in the draft on a phone. If test 15 shows that, add an "Open in mail app" button? Recommended only if it fails.
