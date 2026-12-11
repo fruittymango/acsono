@@ -1099,7 +1099,7 @@
                 tab. Upload CV saves the file to your Drive; uploading again replaces that file and keeps its link.</p>
             </div>
 
-            <div class="panel p-4 md:p-5 space-y-3 min-w-0">
+            <div id="composer" class="panel p-4 md:p-5 space-y-3 min-w-0">
               <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div class="space-y-1 min-w-0"><span id="emailTemplateLabel" class="label">Template</span>
                   <select id="emailTemplate" class="field w-full" aria-labelledby="emailTemplateLabel"></select></div>
@@ -1191,7 +1191,7 @@
       overview: "Overview", contracts: "Contract & freelance", outreach: "Outreach",
       documents: "Documents", companies: "Companies", news: "News",
     };
-    const ROLES_TABS = ["roles", "facts", "profile"]; // for a sheet with Roles but no Companies
+    const ROLES_TABS = ["roles", "facts", "documents", "profile"]; // for a sheet with Roles but no Companies
     const ALL_TABS = ["roles", "facts", ...TABS, "profile"];
     const DOCUMENTS = "Documents";
     // Documents columns A-H
@@ -1284,6 +1284,7 @@
     let runLog = [];
     let docs = [];
     let docsError = "";
+    let docsEmpty = ""; // shown when there are no files to list
     const docState = new Map(); // document name -> { editing, saving, error }
     const emailFill = {}; // placeholder -> value typed on the composer
     let emailIndustry = "";
@@ -1536,6 +1537,7 @@
       $("outreachSearch").value = "";
       docs = [];
       docsError = "";
+      docsEmpty = "";
       docState.clear();
       for (const key of Object.keys(emailFill)) delete emailFill[key];
       emailIndustry = "";
@@ -1866,8 +1868,7 @@
         $("rolesList").replaceChildren(el("li", { class: "panel p-4 flex flex-wrap items-center justify-between gap-3" }, [
           el("span", { class: "text-sm error-text wrap", text: message }), retry,
         ]));
-        $("factsList").replaceChildren();
-        $("profileList").replaceChildren();
+        for (const id of ["factsList", "profileList", "docList"]) $(id).replaceChildren();
         return;
       }
       $("summary").replaceChildren(el("div", { class: "panel p-4 col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3" }, [
@@ -1903,6 +1904,7 @@
       [SEARCH_LOG]: ["Date", "Sources checked", "New roles added", "Notes"],
       [PROFILE]: ["Setting", "Value", "Notes"],
       [FACTS]: ["Claim", "Detail", "Source", "Use limits", "Status"],
+      [DOCUMENTS]: ["Name", "Kind", "Link", "Subject", "Body", "Updated", "Notes", "Industry"],
     };
 
     async function sheetTabs() {
@@ -1975,7 +1977,7 @@
           showSkeletons();
         }
         if (mode === "watchlist") await loadWatchlist(tabs);
-        if (mode === "roles") await Promise.all([loadRoles(tabs), loadProfile(tabs), loadFacts(tabs)]);
+        if (mode === "roles") await Promise.all([loadRoles(tabs), loadProfile(tabs), loadFacts(tabs), loadRolesDocs(tabs)]);
         else if (hasRoles) await tryLoadRoles(tabs);
         $("loadMsg").textContent = "";
         loaded = true;
@@ -2031,7 +2033,15 @@
 
     // ---- Rendering ----
 
+    // A sheet of job postings, without the company watchlist.
+    function rolesOnly() {
+      return !sections.includes("overview");
+    }
+
     function renderAll() {
+      // Not offered yet on these sheets: drafts must not be sent with [placeholders] left in.
+      $("composer").hidden = rolesOnly();
+      if (rolesOnly()) renderDocs();
       if (sections.includes("roles")) renderRoles();
       if (sections.includes("facts")) renderFacts();
       if (sections.includes("profile")) renderProfile();
@@ -3584,20 +3594,41 @@
     async function loadDocs() {
       try {
         const rows = await getRange(quoted(DOCUMENTS) + "!A2:H");
-        docs = rows.map((row) => {
-          const d = {};
-          for (const [key, i] of Object.entries(DOC)) d[key] = row[i] == null ? "" : String(row[i]);
-          d.name = d.name.trim();
-          d.kind = d.kind.trim();
-          d.industry = d.industry.trim();
-          return d;
-        }).filter((d) => d.name);
+        docs = rows.map(toDoc).filter((d) => d.name);
         docsError = "";
       } catch (err) {
         if (!accessToken) throw err;
         docs = [];
         docsError = "Couldn't read the Documents tab: " + err.message;
       }
+    }
+
+    function toDoc(row) {
+      const d = {};
+      for (const [key, i] of Object.entries(DOC)) d[key] = row[i] == null ? "" : String(row[i]);
+      d.name = d.name.trim();
+      d.kind = d.kind.trim();
+      d.industry = d.industry.trim();
+      return d;
+    }
+
+    // For a sheet with Roles: the tab is optional, and its headings are checked.
+    async function loadRolesDocs(tabs) {
+      const hasTab = tabs.includes(DOCUMENTS);
+      const result = hasTab ? await loadTab(tabs, DOCUMENTS, "A:H", toDoc) : { rows: [], error: "" };
+      docs = result.rows.filter((d) => d.name);
+      docsError = result.error;
+      docsEmpty = hasTab ? "There's no CV in the sheet's Documents tab yet. Add a row with CV in both the Name and Kind columns."
+        : "This sheet has no Documents tab. Add one to keep your CV here.";
+    }
+
+    function isCv(d) {
+      return d.kind.toLowerCase() === "cv";
+    }
+
+    // On a sheet with Roles, only the CV row can be changed from here.
+    function canEditDoc(d) {
+      return !rolesOnly() || isCv(d);
     }
 
     function isParagraph(d) {
@@ -3683,7 +3714,7 @@
       }
       $("docList").replaceChildren(...(files.length
         ? files.map(docRow)
-        : [el("li", { class: "p-4 muted text-sm", text: "No documents yet. Add rows to the sheet's Documents tab." })]));
+        : [el("li", { class: "p-4 muted text-sm", text: docsEmpty || "No documents yet. Add rows to the sheet's Documents tab." })]));
     }
 
     function docRow(d) {
@@ -3694,7 +3725,7 @@
       const actions = [];
       if (open) actions.push(extLink(open, "Open", "open_in_new"));
       if (download) actions.push(extLink(download, "Download", "download"));
-      if (!state.editing) {
+      if (!state.editing && canEditDoc(d)) {
         const edit = el("button", { class: "btn btn-sm" + (open ? "" : " btn-primary"), attrs: { type: "button" } },
           [icon(open ? "edit" : "add_link"), el("span", { text: open ? "Update link" : "Add link" })]);
         edit.disabled = !!state.saving;
@@ -3704,7 +3735,7 @@
         });
         actions.push(edit);
       }
-      if (d.kind.toLowerCase() === "cv" && !state.editing) {
+      if (isCv(d) && !state.editing) {
         const picker = el("input", { attrs: { type: "file", accept: ".pdf,.doc,.docx,application/pdf", hidden: "" } });
         picker.addEventListener("change", () => {
           if (picker.files[0]) uploadDoc(d.name, picker.files[0]);
@@ -3810,9 +3841,21 @@
       return res.json();
     }
 
+    // Whether the signed-in user owns a Drive file. False too when Drive won't say.
+    async function ownsFile(id) {
+      try {
+        return (await driveGet("/files/" + encodeURIComponent(id) + "?fields=ownedByMe")).ownedByMe === true;
+      } catch (err) {
+        if (!accessToken) throw err;
+        return false;
+      }
+    }
+
     // Uploads a file to Drive and points the Documents row at it. A file this page uploaded
     // before is replaced in place, so its link stays the same.
     async function uploadDoc(name, file) {
+      const target = docs.find((x) => x.name === name);
+      if (target && !canEditDoc(target)) return;
       if (file.size > MAX_UPLOAD_BYTES) {
         docState.set(name, { error: "That file is over 5 MB. Choose a smaller PDF." });
         return renderDocs();
@@ -3822,7 +3865,12 @@
       inFlight++; // the sheet is written when the upload finishes
       try {
         const d = docs.find((x) => x.name === name);
-        const id = d && driveFileId(d.link);
+        let id = d && driveFileId(d.link);
+        if (rolesOnly()) {
+          await findDocRow(name); // don't upload a file the sheet can't be pointed at
+          // Never replace somebody else's file, such as one the sheet's owner put there.
+          if (id && !await ownsFile(id)) id = null;
+        }
         const uploaded = (id && await driveUpload(file, id)) || await driveUpload(file);
         const link = uploaded.webViewLink || "https://drive.google.com/file/d/" + uploaded.id + "/view";
         const row = await findDocRow(name);
@@ -3838,7 +3886,7 @@
         });
       } catch (err) {
         if (!accessToken) return;
-        docState.set(name, { error: err.message });
+        docState.set(name, { error: rolesOnly() ? saveError(err) : err.message });
       } finally {
         inFlight--;
       }
@@ -3847,7 +3895,8 @@
 
     // Re-reads names first: the sheet may have been edited or re-sorted.
     async function findDocRow(name) {
-      const rows = await getRange(quoted(DOCUMENTS) + "!A:A");
+      const rows = await getRange(quoted(DOCUMENTS) + (rolesOnly() ? "!A:H" : "!A:A"));
+      if (rolesOnly()) checkHeaders(DOCUMENTS, { values: rows }, "refresh");
       const matches = [];
       rows.forEach((row, i) => {
         if (i > 0 && String(row[0] || "").trim() === name) matches.push(i + 1);
@@ -3860,6 +3909,8 @@
     }
 
     async function setDocLink(name, link) {
+      const target = docs.find((x) => x.name === name);
+      if (target && !canEditDoc(target)) return;
       if (link && !safeUrl(link)) {
         docState.set(name, { editing: true, error: "Links must start with https:// or http://." });
         return renderDocs();
@@ -3878,7 +3929,7 @@
         docState.delete(name);
       } catch (err) {
         if (!accessToken) return;
-        docState.set(name, { editing: true, error: err.message });
+        docState.set(name, { editing: true, error: rolesOnly() ? saveError(err) : err.message });
       }
       renderDocs();
     }
@@ -4169,7 +4220,7 @@
 
     function editTemplate() {
       const t = currentTemplate();
-      if (!t) return;
+      if (!t || rolesOnly()) return;
       draftBeforeEdit = draftEdited ? { subject: $("emailSubject").value, body: $("emailBody").value } : null;
       composerMode = "template";
       renderComposer();
@@ -4199,7 +4250,7 @@
 
     async function saveTemplate() {
       const t = currentTemplate();
-      if (!t) return;
+      if (!t || rolesOnly()) return;
       const body = $("emailBody").value;
       if (!body.trim()) return setEmailMsg("The template can't be empty.", "error");
       const letter = isLetter(t);
