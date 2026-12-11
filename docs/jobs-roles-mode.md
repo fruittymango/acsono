@@ -1,6 +1,6 @@
 # Jobs dashboard: roles mode
 
-Plan for letting `/jobs` open a second kind of sheet: a list of job postings (`Roles`) instead of a company watchlist (`Companies`). Builds on the [v2 plan](jobs-v2-multi-user.md). Status: approved; commits 1-6 built, and 1-4 live. The access gate below is still to be run.
+Plan for letting `/jobs` open a second kind of sheet: a list of job postings (`Roles`) instead of a company watchlist (`Companies`). Builds on the [v2 plan](jobs-v2-multi-user.md). Status: approved; all 7 commits built, and 1-4 live. The access gate below is still to be run.
 
 ## Where the code is today
 

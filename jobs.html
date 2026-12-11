@@ -603,9 +603,14 @@
       background: var(--hover);
     }
 
-    .btn:disabled {
+    .btn:disabled,
+    .btn[aria-disabled="true"] {
       opacity: 0.45;
       cursor: default;
+    }
+
+    .field.field-missing {
+      border-color: var(--error);
     }
 
     .btn-sm {
@@ -1264,6 +1269,12 @@
     };
     const ROLE_VIA = [["direct", "Direct"], ["agency", "Agency"]];
     const ROLE_COMMUTE = [["near", "Near a station"], ["relocation", "Needs relocation"], ["unclear", "Commute unclear"]];
+    // Paragraph suggested for a draft, from the role's title; first match wins.
+    const ROLE_PARAGRAPHS = [
+      [/payroll/i, "Payroll"],
+      [/\bHR\b|human resource/i, "HR administration"],
+      [/bookkeep|accounts|compliance/i, "Bookkeeping and admin"],
+    ];
     const CLOSING_SOON_DAYS = 7;
     const SEARCH_LOG = "Search log"; // one row per run of the scheduled search
     const PROFILE = "Profile"; // search settings, one per row
@@ -2039,9 +2050,11 @@
     }
 
     function renderAll() {
-      // Not offered yet on these sheets: drafts must not be sent with [placeholders] left in.
-      $("composer").hidden = rolesOnly();
-      if (rolesOnly()) renderDocs();
+      $("composer").hidden = rolesOnly() && !docs.some(isTextTemplate);
+      if (rolesOnly()) {
+        renderDocs();
+        renderComposerOptions();
+      }
       if (sections.includes("roles")) renderRoles();
       if (sections.includes("facts")) renderFacts();
       if (sections.includes("profile")) renderProfile();
@@ -2924,13 +2937,24 @@
         el("div", { class: "pt-3 border-t space-y-3", attrs: { style: "border-color: var(--divider)" } }, [
           el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, [
             roleStatusMenu(r),
-            apply ? extLink(apply, "View and apply", "open_in_new", "btn-primary")
-              : el("span", { class: "text-xs faint", text: "No link to apply" }),
+            el("div", { class: "flex flex-wrap items-center gap-1.5" }, [
+              draftButton(r),
+              apply ? extLink(apply, "View and apply", "open_in_new", "btn-primary")
+                : el("span", { class: "text-xs faint", text: "No link to apply" }),
+            ]),
           ]),
           roleNotes(r),
           roleFeedback(r),
         ]),
       ]);
+    }
+
+    function draftButton(r) {
+      if (!rolesOnly() || !docs.some(isTextTemplate)) return null;
+      const btn = el("button", { class: "btn btn-sm", attrs: { type: "button" } },
+        [icon("edit_note"), el("span", { text: "Draft application" })]);
+      btn.addEventListener("click", () => draftForRole(roleKey(r)));
+      return btn;
     }
 
     function roleStatusMenu(r) {
@@ -4085,7 +4109,37 @@
     function autoFill(key) {
       return /^date$/i.test(key)
         ? new Date().toLocaleDateString("en-ZA", { day: "numeric", month: "long", year: "numeric" })
-        : "";
+        : rolesOnly() ? roleFill(key.trim().toLowerCase()) : "";
+    }
+
+    function draftRole() {
+      return roles.find((r) => roleKey(r) === $("emailCompany").value);
+    }
+
+    // The same placeholders, filled from the chosen role and the Profile tab.
+    function roleFill(key) {
+      const r = draftRole();
+      // Brackets from a job ad would look like a placeholder that's still to be filled.
+      const plain = (text) => text.replace(/\[/g, "(").replace(/\]/g, ")");
+      switch (key) {
+        case "job title":
+        case "role": return r ? plain(r.role) : "";
+        case "company": return r ? plain(r.employer) : "";
+        case "name": return "Hiring Manager";
+        case "your name": return profileValue("full name") || profileValue("candidate");
+        case "your email": return profileValue("email");
+        case "your phone": return profileValue("phone");
+        case "signature": {
+          const name = fillValue("Your name");
+          return profileValue("signature") || (name && "Kind regards,\n" + name);
+        }
+      }
+      return "";
+    }
+
+    function profileValue(setting) {
+      const found = profile.rows.find((p) => p.value && p.setting.toLowerCase() === setting);
+      return found ? found.value : "";
     }
 
     function fillValue(key) {
@@ -4122,17 +4176,27 @@
       if (templates.some((d) => d.name === keepTemplate)) $("emailTemplate").value = keepTemplate;
       else if (letter) $("emailTemplate").value = letter.name;
 
+      $("emailCompanyLabel").textContent = rolesOnly() ? "Role" : "Company";
+      $("emailIndustryLabel").textContent = rolesOnly() ? "Paragraph" : "Industry";
       const keepCompany = $("emailCompany").value;
-      $("emailCompany").replaceChildren(el("option", { text: "Choose a company…", attrs: { value: "" } }),
+      if (rolesOnly()) renderRoleOptions(keepCompany);
+      else $("emailCompany").replaceChildren(el("option", { text: "Choose a company…", attrs: { value: "" } }),
         ...[...companies].sort(byName).map((c) => el("option", { text: c.company, attrs: { value: c.company } })));
-      if (companies.some((c) => c.company === keepCompany)) $("emailCompany").value = keepCompany;
+      if (!rolesOnly() && companies.some((c) => c.company === keepCompany)) $("emailCompany").value = keepCompany;
 
       const industries = [...new Set(docs.filter(isParagraph).map((d) => d.industry).filter(Boolean))];
-      $("emailIndustry").replaceChildren(el("option", { text: "Choose an industry…", attrs: { value: "" } }),
+      $("emailIndustry").replaceChildren(el("option", { text: rolesOnly() ? "Choose a paragraph…" : "Choose an industry…", attrs: { value: "" } }),
         ...industries.map((i) => el("option", { text: i, attrs: { value: i } })));
       if (!industries.includes(emailIndustry)) emailIndustry = "";
       $("emailIndustry").value = emailIndustry;
       renderComposer();
+    }
+
+    function renderRoleOptions(keep) {
+      const list = [...roles].sort((a, b) => isOpenRole(b) - isOpenRole(a) || byFit(a, b));
+      $("emailCompany").replaceChildren(el("option", { text: "Choose a role…", attrs: { value: "" } }),
+        ...list.map((r) => el("option", { text: [r.role, r.employer].filter(Boolean).join(" – "), attrs: { value: roleKey(r) } })));
+      $("emailCompany").value = list.some((r) => roleKey(r) === keep) ? keep : "";
     }
 
     function setEmailMsg(text, kind) {
@@ -4151,6 +4215,7 @@
       $("downloadLetter").hidden = !letter;
       $("copyBody").lastChild.textContent = letter ? "Copy letter" : "Copy body";
       $("editTemplate").disabled = !t;
+      $("editTemplate").hidden = rolesOnly();
       $("draftActions").hidden = editing;
       $("templateActions").hidden = !editing;
       $("emailFields").hidden = editing;
@@ -4162,15 +4227,20 @@
       // While editing, the boxes hold the raw template; leave them alone.
       if (editing) return;
 
-      const keys = t ? placeholders(expandTemplate(t.subject + "\n" + t.body)).filter((k) => k !== INDUSTRY_SLOT) : [];
+      const keys = t ? placeholders(expandTemplate(t.subject + "\n" + t.body)).filter((k) => k !== INDUSTRY_SLOT)
+        // A signature has several lines, which an input can't hold.
+        .filter((k) => !rolesOnly() || k.trim().toLowerCase() !== "signature") : [];
       $("emailFields").replaceChildren(...keys.map((key) => {
         const input = el("input", { class: "field w-full", attrs: { type: "text", autocomplete: "off" } });
         input.value = emailFill[key] || autoFill(key);
+        input.placeholderKey = key;
         input.addEventListener("input", () => {
           emailFill[key] = input.value;
           updateEmailText();
         });
-        return el("label", { class: "space-y-1" }, [el("span", { class: "label", text: key }), input]);
+        const hint = rolesOnly() && /from the ad/i.test(key)
+          ? el("span", { class: "block text-xs faint", text: "Then finish the sentence after it in the text below." }) : null;
+        return el("label", { class: "space-y-1" }, [el("span", { class: "label", text: key }), input, hint]);
       }));
       updateEmailText();
     }
@@ -4186,6 +4256,35 @@
       updateEmailActions();
     }
 
+    // Anything still in [square brackets] in the text that would be sent.
+    function unfilled() {
+      const text = (isLetter(currentTemplate()) ? "" : $("emailSubject").value + "\n\n") + $("emailBody").value;
+      return [...new Set([...text.matchAll(/\[([^[\]]*)\]/g)].map((m) => m[1].replace(/\s+/g, " ").trim()))];
+    }
+
+    // On a sheet with Roles, nothing may be sent, copied or saved until every placeholder is filled.
+    function draftBlocked() {
+      return rolesOnly() && unfilled().length > 0;
+    }
+
+    function updateSendBlock() {
+      const left = unfilled();
+      const blocked = draftBlocked();
+      for (const id of ["printLetter", "downloadLetter", "copySubject", "copyBody"]) $(id).disabled = blocked;
+      if (blocked) {
+        $("emailGmail").removeAttribute("href");
+        $("emailGmail").setAttribute("aria-disabled", "true");
+      } else $("emailGmail").removeAttribute("aria-disabled");
+      for (const input of $("emailFields").querySelectorAll("input")) {
+        input.classList.toggle("field-missing", blocked && left.includes(input.placeholderKey.replace(/\s+/g, " ").trim()));
+      }
+      $("emailIndustryBtn").classList.toggle("field-missing", blocked && left.includes(INDUSTRY_SLOT));
+      if (blocked) {
+        setEmailMsg("Fill these in before sending: " +
+          left.map((k) => k === INDUSTRY_SLOT ? "paragraph" : "[" + k + "]").join(", "), "error");
+      }
+    }
+
     function updateEmailActions() {
       const letter = isLetter(currentTemplate());
       const subject = letter ? "" : $("emailSubject").value;
@@ -4195,6 +4294,7 @@
       const parts = left.length ? ["Still to fill: " + left.join(", ")] : [];
       if (letter && body.trim()) parts.push(body.trim().split(/\s+/).length + " words");
       setEmailMsg(parts.join(" · "), left.length ? "error" : "");
+      updateSendBlock();
     }
 
     // Choosing a different template, company or industry starts a fresh draft.
@@ -4286,6 +4386,10 @@
     // ---- Letter downloads ----
 
     function letterTitle() {
+      if (rolesOnly()) {
+        const r = draftRole();
+        return [fillValue("Your name"), "Cover letter", r && r.employer].filter(Boolean).join(" – ");
+      }
       const company = $("emailCompany").value;
       return "Isaac Mogano – Cover letter" + (company ? " – " + company : "");
     }
@@ -4399,6 +4503,7 @@
     }
 
     function downloadLetter() {
+      if (draftBlocked()) return updateSendBlock();
       const url = URL.createObjectURL(docxBlob($("emailBody").value));
       const a = el("a", { attrs: { href: url, download: letterTitle().replace(/[\\/:*?"<>|]+/g, "") + ".docx" } });
       document.body.appendChild(a);
@@ -4412,6 +4517,7 @@
 
     // Opens the letter on a plain page and starts the browser's print dialog (Save as PDF).
     function printLetter() {
+      if (draftBlocked()) return updateSendBlock();
       const w = window.open("", "_blank");
       if (!w) {
         setEmailMsg("Allow pop-ups for this site to print the letter.", "error");
@@ -4459,6 +4565,29 @@
       restartDraft();
     }
 
+    // Starts clean: one employer's details mustn't end up in another's application.
+    function pickRole(key) {
+      for (const k of Object.keys(emailFill)) delete emailFill[k];
+      $("emailCompany").value = key;
+      const r = draftRole();
+      const rule = r && ROLE_PARAGRAPHS.find(([re]) => re.test(r.role));
+      const option = rule && [...$("emailIndustry").options].find((o) => o.value.toLowerCase() === rule[1].toLowerCase());
+      emailIndustry = option ? option.value : "";
+      $("emailIndustry").value = emailIndustry;
+      restartDraft();
+    }
+
+    function draftForRole(key) {
+      goToTab("documents");
+      // Back to a draft that's already started: keep what's been typed.
+      if ($("emailCompany").value !== key) {
+        const email = docs.find(isEmailDoc);
+        if (email) $("emailTemplate").value = email.name;
+        pickRole(key);
+      }
+      $("composer").scrollIntoView({ block: "start" });
+    }
+
     // Shortcuts from elsewhere on the page don't throw away unsaved template edits.
     function composerBusy() {
       if (composerMode !== "template") return false;
@@ -4476,11 +4605,15 @@
     }
 
     $("emailTemplate").addEventListener("change", restartDraft);
-    $("emailCompany").addEventListener("change", () => pickCompany($("emailCompany").value));
+    $("emailCompany").addEventListener("change", () => {
+      if (rolesOnly()) pickRole($("emailCompany").value);
+      else pickCompany($("emailCompany").value);
+    });
     $("emailSubject").addEventListener("input", onDraftInput);
     $("emailBody").addEventListener("input", onDraftInput);
 
     async function copyText(text, what) {
+      if (draftBlocked()) return updateSendBlock();
       try {
         await navigator.clipboard.writeText(text);
         setEmailMsg("Copied " + what + ".");
@@ -4489,6 +4622,11 @@
       }
     }
 
+    $("emailGmail").addEventListener("click", (e) => {
+      if (!draftBlocked()) return;
+      e.preventDefault();
+      updateSendBlock();
+    });
     $("copySubject").addEventListener("click", () => copyText($("emailSubject").value, "subject"));
     $("copyBody").addEventListener("click", () =>
       copyText($("emailBody").value, isLetter(currentTemplate()) ? "letter" : "body"));
