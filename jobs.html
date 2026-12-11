@@ -923,7 +923,6 @@
             <button id="connectBack" class="btn" type="button" hidden>Back to dashboard</button>
           </div>
           <p id="connectMsg" class="auth-msg mt-4" role="status" hidden></p>
-          <div id="accessCheck" class="mt-4 text-sm space-y-3" hidden></div>
         </div>
       </section>
 
@@ -931,6 +930,8 @@
       <div id="signedIn" class="hidden">
         <div class="flex items-end justify-between gap-4 mb-5">
           <nav id="tabStrip" class="tab-strip relative flex gap-x-6 overflow-x-auto min-w-0" role="tablist" aria-label="Dashboard sections">
+            <button id="tabbtn-roles" class="tab" type="button" role="tab" data-tab="roles" hidden>/ roles<span
+                id="count-roles" class="count"></span></button>
             <button id="tabbtn-overview" class="tab" type="button" role="tab" data-tab="overview">/ overview</button>
             <button id="tabbtn-contracts" class="tab" type="button" role="tab" data-tab="contracts">/ contract &amp;
               freelance<span id="count-contracts" class="count"></span></button>
@@ -950,6 +951,22 @@
             </button>
           </div>
         </div>
+
+        <!-- Until the sheet's tabs say which sections to show -->
+        <ul id="modeLoading" class="space-y-3" hidden></ul>
+
+        <section id="tab-roles" role="tabpanel" class="space-y-3" hidden>
+          <p id="lastSearch" class="text-xs faint px-1 wrap" hidden></p>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <select id="roleStatus" class="field w-full" aria-label="Filter by status"></select>
+            <select id="roleVia" class="field w-full" aria-label="Filter by direct or agency"></select>
+            <select id="roleCommute" class="field w-full" aria-label="Filter by commute"></select>
+            <button id="roleSoon" class="btn whitespace-normal" type="button" aria-pressed="false">Closing within 7 days</button>
+          </div>
+          <div id="roleCount" class="text-xs faint px-1"></div>
+          <ul id="rolesList" class="space-y-3"></ul>
+          <div id="writeTest" class="text-xs space-y-2 px-1"></div>
+        </section>
 
         <section id="tab-overview" role="tabpanel" class="space-y-5">
           <div id="docQuick" class="flex flex-wrap gap-2" aria-label="Documents"></div>
@@ -1155,9 +1172,11 @@
     const CHECK_OUTCOMES = ["Has other openings", "No other openings"];
     const TABS = ["overview", "contracts", "outreach", "documents", "companies", "news"];
     const TAB_LABELS = {
+      roles: "Roles",
       overview: "Overview", contracts: "Contract & freelance", outreach: "Outreach",
       documents: "Documents", companies: "Companies", news: "News",
     };
+    const ALL_TABS = ["roles", ...TABS];
     const DOCUMENTS = "Documents";
     // Documents columns A-H
     const DOC = { name: 0, kind: 1, link: 2, subject: 3, body: 4, updated: 5, notes: 6, industry: 7 };
@@ -1214,6 +1233,25 @@
     const FOLLOW_UP_DAYS = 7;
     const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
+    // Roles columns A-M, added to by a scheduled search
+    const ROLE = {
+      date: 0, role: 1, employer: 2, via: 3, location: 4, salary: 5, posted: 6,
+      closing: 7, fit: 8, why: 9, link: 10, status: 11, notes: 12,
+    };
+    const ROLE_STATUSES = ["New", "Applying", "Applied", "Interview", "Not interested", "Closed"];
+    const ROLE_CLOSED = ["Not interested", "Closed"]; // left out of the default list
+    const ROLE_DOT = {
+      "New": "dot dot-medium",
+      "Applying": "dot dot-info",
+      "Applied": "dot dot-ok",
+      "Interview": "dot dot-ok",
+    };
+    const ROLE_VIA = [["direct", "Direct"], ["agency", "Agency"]];
+    const ROLE_COMMUTE = [["near", "Near a station"], ["relocation", "Needs relocation"], ["unclear", "Commute unclear"]];
+    const CLOSING_SOON_DAYS = 7;
+    const SEARCH_LOG = "Search log"; // one row per run of the scheduled search
+    const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
     let tokenClient = null;
     let accessToken = null;
     let spreadsheetId = ""; // the connected sheet
@@ -1238,6 +1276,11 @@
     let outreachError = "";
     let outreachFilter = ""; // key of the active summary chip, "" for none
     const outreachState = new Map(); // outreachKey -> { saving, error, confirm }
+    let sections = TABS; // the tabs on show, which depend on the sheet
+    let roles = [];
+    let rolesError = "";
+    let lastSearch = null; // { date, added } from the Search log
+    let roleSoonOnly = false;
     let contractFilter = "open";
     const contractState = new Map(); // logKey -> { saving, error }
 
@@ -1448,10 +1491,17 @@
       outreachState.clear();
       contractFilter = "open";
       contractState.clear();
+      roles = [];
+      rolesError = "";
+      lastSearch = null;
+      resetRoleFilters();
+      $("lastSearch").hidden = true;
+      setSections(TABS);
       for (const id of ["summary", "findings", "companies", "companyCount", "loadMsg", "newsList", "contractList",
         "count-companies", "count-news", "count-contracts", "manageList", "manageCount", "manageMsg", "addMsg",
         "docList", "docQuick", "emailTemplate", "emailCompany", "emailIndustry", "emailFields", "emailMsg",
-        "quickFilters", "viewHint", "contractFilters", "outreachList", "outreachChips", "outreachCount", "outreachMsg", "count-outreach"]) $(id).replaceChildren();
+        "quickFilters", "viewHint", "contractFilters", "outreachList", "outreachChips", "outreachCount", "outreachMsg", "count-outreach",
+        "rolesList", "roleCount", "count-roles", "lastSearch", "writeTest"]) $(id).replaceChildren();
       $("outreachMsg").hidden = true;
       $("outreachSearch").value = "";
       docs = [];
@@ -1483,7 +1533,6 @@
       $("accountBtn").replaceChildren();
       setSignInBusy(false);
       clearData();
-      $("accessCheck").replaceChildren();
       $("menuAuthLabel").textContent = "Sign in";
       $("menuSwitchBtn").hidden = true;
       showView("signedOut");
@@ -1593,8 +1642,6 @@
 
     function showConnect(text, kind) {
       setConnectMessage(text, kind);
-      $("accessCheck").hidden = true;
-      $("accessCheck").replaceChildren();
       $("connectBack").hidden = !loaded;
       renderSheetChoices();
       showView("connect");
@@ -1674,38 +1721,24 @@
       showConnect();
     });
 
-    // TEMPORARY access test for sheets that aren't watchlists; roles mode replaces it.
-    // Shows whether Google lets this page read and write a sheet somebody else owns.
-    async function showAccessCheck() {
-      showConnect();
-      const box = $("accessCheck");
-      const line = (text, bad) => box.appendChild(el("p", { class: "wrap " + (bad ? "error-text" : "muted"), text }));
-      box.hidden = false;
-      try {
-        const meta = await api("?fields=sheets.properties.title");
-        const tabs = meta.sheets.map((s) => s.properties.title);
-        line("Opened. Tabs: " + tabs.join(", "));
-        if (!tabs.includes("Roles")) return line("This doesn't look like a job-search sheet.", true);
-        const rows = await getRange("'Roles'!A:M");
-        line("Read Roles: " + Math.max(0, rows.length - 1) + " rows.");
-        const test = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Test a write" })]);
-        test.addEventListener("click", async () => {
-          test.disabled = true;
-          try {
-            // Writes the Notes heading back over itself, so nothing changes in the sheet.
-            const [[heading] = []] = await getRange("'Roles'!M1");
-            if (heading !== "Notes") throw new Error("Roles M1 isn't \"Notes\", so nothing was written.");
-            await writeCells([["'Roles'!M1", heading]]);
-            line("Write worked. Nothing in the sheet changed.");
-          } catch (err) {
-            if (accessToken) line("Write failed: " + err.message + (err.status ? " (" + err.status + ")" : ""), true);
-          }
-          test.disabled = false;
-        });
-        box.appendChild(test);
-      } catch (err) {
-        if (accessToken) line(err.message + (err.status ? " (" + err.status + ")" : ""), true);
-      }
+    // TEMPORARY test for sheets somebody else owns, until saving is built for roles.
+    function renderWriteTest() {
+      const result = el("p", { class: "faint wrap", attrs: { role: "status" } });
+      const test = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Test a write" })]);
+      test.addEventListener("click", async () => {
+        test.disabled = true;
+        try {
+          // Writes the Notes heading back over itself, so nothing changes in the sheet.
+          const [[heading] = []] = await getRange(quoted(ROLES) + "!M1");
+          if (heading !== "Notes") throw new Error("Roles M1 isn't \"Notes\", so nothing was written.");
+          await writeCells([[quoted(ROLES) + "!M1", heading]]);
+          result.textContent = "Write worked. Nothing in the sheet changed.";
+        } catch (err) {
+          result.textContent = "Write failed: " + err.message + (err.status ? " (" + err.status + ")" : "");
+        }
+        test.disabled = false;
+      });
+      $("writeTest").replaceChildren(test, result);
     }
 
     // ---- Sheets API ----
@@ -1785,7 +1818,16 @@
       ]);
     }
 
+    // Shown while it isn't known yet which sections this sheet has.
+    function setModeLoading(on) {
+      $("modeLoading").hidden = !on;
+      $("modeLoading").replaceChildren(...(on ? [skeletonCard(), skeletonCard(), skeletonCard()] : []));
+      $("tabStrip").classList.toggle("invisible", on);
+      for (const t of ALL_TABS) $("tab-" + t).hidden = on || $("tabbtn-" + t).getAttribute("aria-selected") !== "true";
+    }
+
     function showSkeletons() {
+      $("rolesList").replaceChildren(skeletonCard(), skeletonCard(), skeletonCard());
       $("summary").replaceChildren(skeletonTile("col-span-2"), skeletonTile(), skeletonTile(),
         skeletonTile("col-span-2 lg:col-span-1"), skeletonTile("col-span-2 lg:col-span-1"));
       $("findings").replaceChildren(...skeletonFeed(5));
@@ -1808,6 +1850,12 @@
     function showLoadError(message) {
       const retry = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [icon("refresh"), el("span", { text: "Try again" })]);
       retry.addEventListener("click", loadAll);
+      if (!sections.includes("overview")) {
+        $("rolesList").replaceChildren(el("li", { class: "panel p-4 flex flex-wrap items-center justify-between gap-3" }, [
+          el("span", { class: "text-sm error-text wrap", text: message }), retry,
+        ]));
+        return;
+      }
       $("summary").replaceChildren(el("div", { class: "panel p-4 col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3" }, [
         el("span", { class: "text-sm error-text wrap", text: message }), retry,
       ]));
@@ -1836,6 +1884,9 @@
       [COMPANIES]: ["Company", "Priority", "Status", "Role seen", "What they do", "Found via", "Post link", "Posted",
         "Contact", "Careers page", "Last checked", "Applied on", "Notes"],
       [RUN_LOG]: ["Date", "Company", "Type", "Title", "Link", "Fit", "Note"],
+      [ROLES]: ["Date found", "Role", "Employer", "Via", "Location", "Salary", "Posted", "Closing date", "Fit",
+        "Why it fits / main gap", "Link", "Status", "Notes"],
+      [SEARCH_LOG]: ["Date", "Sources checked", "New roles added", "Notes"],
     };
 
     async function sheetTabs() {
@@ -1895,22 +1946,27 @@
         $("loadMsg").textContent = "Refreshing…";
       } else {
         $("loadMsg").textContent = "";
-        showSkeletons();
+        setModeLoading(true);
       }
       try {
         const tabs = await sheetTabs();
         const mode = detectMode(tabs);
         if (!mode) throw new SheetError("This doesn't look like a job-search sheet: it has no Companies or Roles tab.");
-        if (mode === "roles") {
-          clearData();
-          return await showAccessCheck(); // until the roles view is built
+        const hasRoles = tabs.includes(ROLES);
+        setSections(mode === "roles" ? ["roles"] : hasRoles ? ALL_TABS : TABS);
+        if (!loaded) {
+          setModeLoading(false);
+          showSkeletons();
         }
-        await loadWatchlist(tabs);
+        if (mode === "watchlist") await loadWatchlist(tabs);
+        if (mode === "roles") await loadRoles(tabs);
+        else if (hasRoles) await tryLoadRoles(tabs);
         $("loadMsg").textContent = "";
         loaded = true;
         renderAll();
       } catch (err) {
         if (!accessToken) return;
+        setModeLoading(false);
         if (err.status === 403 || err.status === 404) {
           // Deleted, no longer shared, or chosen with a different Google account.
           clearData();
@@ -1960,6 +2016,8 @@
     // ---- Rendering ----
 
     function renderAll() {
+      if (sections.includes("roles")) renderRoles();
+      if (!sections.includes("overview")) return;
       renderSummary();
       renderFeeds();
       renderFilters();
@@ -1972,21 +2030,27 @@
 
     // ---- Tabs ----
 
+    function firstTab() {
+      return sections.includes("overview") ? "overview" : sections[0];
+    }
+
     function showTab(name) {
-      if (!TABS.includes(name)) name = "overview";
-      for (const t of TABS) {
+      if (!sections.includes(name)) name = firstTab();
+      for (const t of ALL_TABS) {
         const active = t === name;
         $("tab-" + t).hidden = !active;
+        $("tabbtn-" + t).hidden = !sections.includes(t);
         $("tabbtn-" + t).classList.toggle("tab-active", active);
         $("tabbtn-" + t).setAttribute("aria-selected", String(active));
-        if (active) $("menutab-" + t).setAttribute("aria-current", "page");
-        else $("menutab-" + t).removeAttribute("aria-current");
+        const item = $("menutab-" + t);
+        if (item && active) item.setAttribute("aria-current", "page");
+        else if (item) item.removeAttribute("aria-current");
       }
       document.querySelector(".jobs-scroll").scrollTop = 0;
       $("tabStrip").scrollLeft = $("tabbtn-" + name).offsetLeft;
     }
 
-    for (const t of TABS) {
+    for (const t of ALL_TABS) {
       $("tabbtn-" + t).addEventListener("click", () => {
         history.replaceState(null, "", "#" + t);
         showTab(t);
@@ -1994,24 +2058,35 @@
     }
 
     // The same sections in the menu, where they're all visible on a phone.
-    $("menuTabs").replaceChildren(...TABS.map((t) => {
-      const btn = el("button", { class: "menu-item", attrs: { id: "menutab-" + t, type: "button" } },
-        [el("span"), el("h2", { text: TAB_LABELS[t] })]);
-      btn.addEventListener("click", () => {
-        toggleMenu();
-        goToTab(t);
-      });
-      return btn;
-    }));
+    function renderMenuTabs() {
+      $("menuTabs").replaceChildren(...sections.map((t) => {
+        const btn = el("button", { class: "menu-item", attrs: { id: "menutab-" + t, type: "button" } },
+          [el("span"), el("h2", { text: TAB_LABELS[t] })]);
+        btn.addEventListener("click", () => {
+          toggleMenu();
+          goToTab(t);
+        });
+        return btn;
+      }));
+    }
+
+    // Changes which tabs there are; a refresh of the same sheet leaves the page where it was.
+    function setSections(list) {
+      if (list.join() === sections.join()) return;
+      sections = list;
+      renderMenuTabs();
+      showTab(location.hash.slice(1));
+    }
 
     // Once signed in, the logo goes to the first section: following its link would sign you out.
     $("logoLink").addEventListener("click", (e) => {
       if (!accessToken) return;
       e.preventDefault();
       if (document.body.classList.contains("menu-body")) toggleMenu();
-      goToTab(TABS[0]);
+      goToTab(firstTab());
     });
 
+    renderMenuTabs();
     showTab(location.hash.slice(1));
 
     function statTile(label, value, extraClass) {
@@ -2604,6 +2679,198 @@
         $("addSave").disabled = false;
       }
     });
+
+    // ---- Roles tab: job postings found by a scheduled search ----
+
+    async function loadRoles(tabs) {
+      const hasLog = tabs.includes(SEARCH_LOG);
+      const ranges = [quoted(ROLES) + "!A1:M1", quoted(ROLES) + "!A2:M"];
+      if (hasLog) ranges.push(quoted(SEARCH_LOG) + "!A1:D1", quoted(SEARCH_LOG) + "!A2:D");
+      const data = await api("/values:batchGet?" + ranges.map(rangeParam).join("&"));
+      const [roleHead, roleRange, logHead, logRange] = data.valueRanges || [];
+      checkHeaders(ROLES, roleHead);
+      roles = (roleRange && roleRange.values || []).map(toRole).filter((r) => r.role || r.employer);
+      rolesError = "";
+      lastSearch = null;
+      if (hasLog) {
+        try {
+          checkHeaders(SEARCH_LOG, logHead);
+          lastSearch = latestSearch(logRange && logRange.values || []);
+        } catch (err) { } // the roles are what matters; just leave out "Last search"
+      }
+    }
+
+    // For a watchlist that also has a Roles tab: a problem there doesn't stop the watchlist.
+    async function tryLoadRoles(tabs) {
+      try {
+        await loadRoles(tabs);
+      } catch (err) {
+        if (!accessToken) throw err;
+        roles = [];
+        lastSearch = null;
+        rolesError = "Couldn't read the Roles tab: " + err.message;
+      }
+    }
+
+    function toRole(row) {
+      const r = {};
+      for (const [key, i] of Object.entries(ROLE)) r[key] = cell(row, i);
+      // A blank status is a row the search just added.
+      r.status = ROLE_STATUSES.find((s) => s.toLowerCase() === r.status.toLowerCase()) || r.status || "New";
+      r.closingIso = writtenDate(r.closing);
+      return r;
+    }
+
+    function latestSearch(rows) {
+      const runs = rows.map((row) => ({ date: cell(row, 0), added: cell(row, 2) })).filter((run) => run.date);
+      return runs.reduce((best, run) => !best || dateValue(run.date) >= dateValue(best.date) ? run : best, null);
+    }
+
+    // The last date in the text as YYYY-MM-DD, or "" if there's none. Only dates that can't be
+    // misread count: 05/01/2027 could be January or May.
+    function writtenDate(text) {
+      const found = [...text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)].map((m) => [m[1], m[2], m[3]]);
+      const add = (day, month, year) => {
+        const i = MONTHS.indexOf(month.slice(0, 3).toLowerCase());
+        if (i >= 0) found.push([year, String(i + 1).padStart(2, "0"), day.padStart(2, "0")]);
+      };
+      for (const m of text.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/g)) add(m[1], m[2], m[3]);
+      for (const m of text.matchAll(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/g)) add(m[2], m[1], m[3]);
+      return found.map((d) => d.join("-")).sort().pop() || "";
+    }
+
+    // "past", "soon" (within a week) or "" for later or unknown.
+    function closingState(r) {
+      if (!r.closingIso) return "";
+      if (r.closingIso < todayIso()) return "past";
+      return r.closingIso <= daysFromToday(CLOSING_SOON_DAYS) ? "soon" : "";
+    }
+
+    function viaKind(r) {
+      return /^direct\b/i.test(r.via) ? "direct" : /^agency\b/i.test(r.via) ? "agency" : "";
+    }
+
+    // The search writes the commute into the fit note.
+    function commuteKind(r) {
+      const stations = "park|rosebank|sandton|marlboro|midrand|centurion|pretoria|hatfield|rhodesfield|or tambo";
+      if (/needs relocation/i.test(r.why)) return "relocation";
+      if (/commute unclear|\b(not|no|far)\b[^.;]{0,20}\bgautrain\b/i.test(r.why)) return "unclear";
+      return new RegExp("\\bgautrain\\b|\\b(" + stations + ") station\\b|\\bnear (the )?(" + stations + ")\\b", "i").test(r.why)
+        ? "near" : "unclear";
+    }
+
+    function isOpenRole(r) {
+      return !ROLE_CLOSED.includes(r.status);
+    }
+
+    // Best fit first, then soonest closing; no date and already closed come last.
+    function byFit(a, b) {
+      const order = (r) => closingState(r) === "past" ? "9999-99" : r.closingIso || "9999-98";
+      return fitValue(b) - fitValue(a) || order(a).localeCompare(order(b)) || dateValue(b.date) - dateValue(a.date);
+    }
+
+    function visibleRoles() {
+      const status = $("roleStatus").value;
+      const via = $("roleVia").value;
+      const commute = $("roleCommute").value;
+      return roles
+        .filter((r) => status === "all" || (status ? r.status === status : isOpenRole(r)))
+        .filter((r) => !via || viaKind(r) === via)
+        .filter((r) => !commute || commuteKind(r) === commute)
+        .filter((r) => !roleSoonOnly || closingState(r) === "soon")
+        .sort(byFit);
+    }
+
+    function fillOptions(id, options) {
+      $(id).replaceChildren(...options.map(([value, text]) => el("option", { text, attrs: { value } })));
+    }
+
+    fillOptions("roleStatus", [["", "Open roles"], ...ROLE_STATUSES.map((s) => [s, s]), ["all", "All statuses"]]);
+    fillOptions("roleVia", [["", "Direct and agency"], ...ROLE_VIA]);
+    fillOptions("roleCommute", [["", "Any commute"], ...ROLE_COMMUTE]);
+
+    function resetRoleFilters() {
+      for (const id of ["roleStatus", "roleVia", "roleCommute"]) $(id).value = "";
+      setRoleSoon(false);
+    }
+
+    function setRoleSoon(on) {
+      roleSoonOnly = on;
+      $("roleSoon").setAttribute("aria-pressed", String(on));
+      $("roleSoon").classList.toggle("btn-active", on);
+    }
+
+    for (const id of ["roleStatus", "roleVia", "roleCommute"]) $(id).addEventListener("change", renderRoles);
+    $("roleSoon").addEventListener("click", () => {
+      setRoleSoon(!roleSoonOnly);
+      renderRoles();
+    });
+
+    function renderRoles() {
+      const open = roles.filter(isOpenRole).length;
+      $("count-roles").textContent = open ? String(open) : "";
+      const added = lastSearch && lastSearch.added;
+      $("lastSearch").hidden = !lastSearch;
+      $("lastSearch").textContent = !lastSearch ? "" : "Last search: " + lastSearch.date +
+        (!added ? "" : /^\d+$/.test(added) ? ", " + added + (added === "1" ? " new role" : " new roles") : ", " + added);
+      renderWriteTest();
+
+      const list = visibleRoles();
+      $("roleCount").textContent = roles.length ? list.length + " of " + roles.length + " roles" : "";
+      if (list.length) {
+        $("rolesList").replaceChildren(...list.map(roleCard));
+        return;
+      }
+      const filtered = roleSoonOnly || ["roleStatus", "roleVia", "roleCommute"].some((id) => $(id).value);
+      const text = rolesError || (roles.length && filtered ? "No roles match these filters."
+        : (roles.length ? "No open roles right now." : "No roles yet.") +
+          " New ones are added by the scheduled search on Mondays and Thursdays.");
+      let reset = null;
+      if (roles.length && filtered) {
+        reset = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Clear filters" })]);
+        reset.addEventListener("click", () => {
+          resetRoleFilters();
+          renderRoles();
+        });
+      }
+      $("rolesList").replaceChildren(el("li", { class: "panel p-4 flex flex-wrap items-center justify-between gap-3" }, [
+        el("span", { class: "text-sm wrap " + (rolesError ? "error-text" : "muted"), text }), reset,
+      ]));
+    }
+
+    function closingChip(r) {
+      if (!r.closing || /^not stated$/i.test(r.closing)) return null;
+      const state = closingState(r);
+      const text = state === "past" ? "Closed " + r.closingIso : "Closes " + (r.closingIso || r.closing);
+      return shortChip(text, state ? "chip-high" : "");
+    }
+
+    function roleCard(r) {
+      const apply = safeUrl(r.link);
+      const details = [["Location", r.location], ["Salary", r.salary || "not stated"]].filter(([, value]) => value);
+      const dates = [r.date && "Found " + r.date, r.posted && "Posted " + r.posted].filter(Boolean).join(" · ");
+      return el("li", { class: "panel company-card p-4 flex flex-col gap-3" }, [
+        el("div", { class: "min-w-0" }, [
+          el("h2", { class: "text-[1.1rem] font-normal wrap", text: r.role || "Role not named" }),
+          el("p", { class: "mt-0.5 text-sm muted wrap", text: [r.employer, r.via].filter(Boolean).join(" · ") }),
+          el("div", { class: "mt-2 flex flex-wrap items-center gap-1.5" }, [
+            r.fit ? shortChip("Fit " + (/^\d+(\.\d+)?$/.test(r.fit) ? r.fit + "/10" : r.fit)) : null,
+            ROLE_STATUSES.includes(r.status) ? statusChip(r.status, ROLE_DOT) : shortChip(r.status),
+            closingChip(r),
+          ]),
+          el("dl", { class: "mt-2 text-sm space-y-0.5" }, details.map(([label, value]) => el("div", { class: "wrap" }, [
+            el("dt", { class: "faint inline", text: label + ": " }), el("dd", { class: "inline", text: value }),
+          ]))),
+          r.why ? el("p", { class: "mt-2 text-sm wrap", text: r.why }) : null,
+          r.notes ? el("p", { class: "mt-2 text-xs muted wrap", attrs: { style: "white-space: pre-line" }, text: r.notes }) : null,
+          dates ? el("p", { class: "mt-2 text-xs faint wrap", text: dates }) : null,
+        ]),
+        el("div", { class: "flex flex-wrap items-center justify-end gap-1.5 pt-3 border-t", attrs: { style: "border-color: var(--divider)" } }, [
+          apply ? extLink(apply, "View and apply", "open_in_new", "btn-primary")
+            : el("span", { class: "text-xs faint", text: "No link to apply" }),
+        ]),
+      ]);
+    }
 
     // ---- Outreach tab: prospects found by the outreach skill ----
     // The dashboard never sends anything: it copies text and opens Gmail, LinkedIn

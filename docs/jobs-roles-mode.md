@@ -58,7 +58,7 @@ function detectMode(tabs) {
 
 **Header checks.** Compare row 1 with the expected names (ignoring case and extra columns on the right).
 
-- `Companies`, `Run log` (A-G) or `Roles` wrong: name the tab and column, and stop.
+- `Companies`, `Run log` (A-G) or `Roles` wrong: name the tab and column, and stop. If the sheet is a watchlist that also has `Roles`, a problem in `Roles` only affects that section.
 - `Profile`, `Facts`, `Search log` or `Documents` wrong: only that section shows the error.
 - The owner's live `Companies` and `Run log` headers already match, so this changes nothing there.
 
@@ -85,7 +85,7 @@ New: `pickSheet`, `detectMode`, `checkHeaders`, `loadRoles`, `renderRoles`, `rol
 - **Default list:** New, Applying, Applied, Interview. Blank counts as New, and an unknown status still shows, so a typo in the sheet can't hide a job. Sorted by Fit, then soonest closing date (no date last).
 - **Filters:** Status, Via, Commute, and Closing within 7 days (today to +7, so not past ones).
 - **Dates:** only `YYYY-MM-DD` or a date with the month in words is understood. `05/01/2027` is ambiguous, so it's shown as written, without a highlight.
-- **Commute:** read from the fit note. "needs relocation" first, then "commute unclear", then "Gautrain" or "… station" means near; anything else is unclear.
+- **Commute:** read from the fit note. "needs relocation" first, then "commute unclear", then "Gautrain", or the name of one of its stations after "near" or before "station", means near; anything else is unclear.
 - **Notes drafts** are kept in memory, so a refresh or filter change doesn't lose what's being typed.
 - **Empty state:** new roles come Mondays and Thursdays, plus "Last search" from `Search log` (left out if that tab doesn't exist yet).
 
