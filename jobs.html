@@ -927,6 +927,9 @@
                 class="material-icons sm">folder_open</span>Use an existing sheet</button>
             <button id="connectBack" class="btn" type="button" hidden>Back to dashboard</button>
           </div>
+          <button id="pickOtherBtn" class="btn btn-sm mt-4 whitespace-normal" type="button" hidden>Can't choose your sheet? Try another way</button>
+          <p id="pickHint" class="faint text-xs mt-3 wrap" hidden>Choosing a sheet opens Google's page. Anything you haven't
+            saved here will be lost.</p>
           <p id="connectMsg" class="auth-msg mt-4" role="status" hidden></p>
         </div>
       </section>
@@ -1168,6 +1171,10 @@
 
     // drive.file only reaches files this page uploads and sheets chosen in the Picker, not the rest of Drive.
     const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+    // Where Google's own page sends people back after choosing a sheet. It must be one of the
+    // OAuth client's authorised redirect URIs.
+    const RETURN_URL = "https://www.acsono.co.za/jobs";
+    const RETURN_KEY = "jobs-return"; // sessionStorage key: proves the reply is to our own request
     const SHEET_KEY = "jobs-sheet"; // localStorage key for the connected sheet's ID
     const DRIVE_API = "https://www.googleapis.com/drive/v3";
     const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
@@ -1317,6 +1324,20 @@
     const FACTS = "Facts"; // what may be claimed in an application; never written
     const SEARCH_STATUSES = ["Active", "Paused"];
     const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+    // Google's reply after choosing a sheet on its page. Read first, to get the token out of the address bar.
+    const googleReply = (() => {
+      const reply = new URLSearchParams(location.hash.slice(1));
+      for (const [key, value] of new URLSearchParams(location.search)) if (!reply.has(key)) reply.set(key, value);
+      if (!reply.has("state") || !(reply.has("access_token") || reply.has("error"))) return null;
+      history.replaceState(null, "", location.pathname);
+      let expected = "";
+      try {
+        expected = sessionStorage.getItem(RETURN_KEY) || "";
+        sessionStorage.removeItem(RETURN_KEY);
+      } catch (e) { }
+      return expected && reply.get("state") === expected ? reply : new URLSearchParams("error=unexpected");
+    })();
 
     let tokenClient = null;
     let accessToken = null;
@@ -1503,11 +1524,9 @@
             setAuthMessage("Allow access to the Google Drive files you use with this page, then sign in again.", "error");
             return;
           }
+          if (!reconnecting) return startSession(resp.access_token);
           accessToken = resp.access_token;
           setAuthMessage("");
-          $("menuAuthLabel").textContent = "Sign out";
-          $("menuSwitchBtn").hidden = false;
-          if (!reconnecting) return findSheet();
           for (const [name, state] of docState) {
             if (!state.note) continue;
             docState.set(name, {
@@ -1598,6 +1617,15 @@
       closeAddForm();
     }
 
+    // picked: the sheet just chosen on Google's page, if that's how they got here.
+    function startSession(token, picked) {
+      accessToken = token;
+      setAuthMessage("");
+      $("menuAuthLabel").textContent = "Sign out";
+      $("menuSwitchBtn").hidden = false;
+      return findSheet(picked);
+    }
+
     function signOut(message) {
       accessToken = null;
       driveGranted = false;
@@ -1651,7 +1679,7 @@
     }
 
     // After sign-in: who is this, and which sheets have they already chosen here?
-    async function findSheet() {
+    async function findSheet(picked) {
       const token = accessToken;
       setSignInBusy(true);
       $("signInLabel").textContent = "Finding your sheet…";
@@ -1673,7 +1701,7 @@
         }
         renderAccount(who);
       }
-      const id = chooseSheet();
+      const id = picked || chooseSheet();
       if (id) return openSheet(id);
       showConnect();
     }
@@ -1723,6 +1751,8 @@
       setConnectMessage(text, kind);
       $("connectBack").hidden = !loaded;
       renderSheetChoices();
+      $("pickOtherBtn").hidden = !canLeavePage();
+      $("pickHint").hidden = !(loaded && canLeavePage());
       showView("connect");
       if (PICKER_KEY === "PASTE_ME") {
         $("pickBtn").disabled = true;
@@ -1742,6 +1772,61 @@
       });
       pickerReady.catch(() => { pickerReady = null; }); // allow another try
       return pickerReady;
+    }
+
+    // Google's chooser inside this page needs Google's cookies here, which these browsers block.
+    // It then asks people to sign in again and the sheet they pick never reaches this page.
+    function blocksPicker() {
+      const ua = navigator.userAgent;
+      const apple = /iP(hone|ad|od)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); // every iOS browser
+      const safari = /Safari\//.test(ua) && !/(Chrome|Chromium|Android|Edg)\//.test(ua);
+      return apple || safari || /Firefox\//.test(ua) || !!navigator.brave;
+    }
+
+    function canLeavePage() {
+      return location.origin === new URL(RETURN_URL).origin;
+    }
+
+    function leaveFor(url) {
+      location.assign(url);
+    }
+
+    // Chooses the sheet on Google's own page, which then comes back to this one (see googleReply).
+    async function pickOnGoogle() {
+      if (inFlight) setConnectMessage("Finishing a save…");
+      while (inFlight) await new Promise((resolve) => setTimeout(resolve, 100));
+      const state = crypto.randomUUID();
+      try {
+        sessionStorage.setItem(RETURN_KEY, state);
+      } catch (e) {
+        return setConnectMessage("Your browser is blocking storage for this site, which choosing a sheet needs. Allow it, then try again.", "error");
+      }
+      const query = new URLSearchParams({
+        client_id: CLIENT_ID, redirect_uri: RETURN_URL, response_type: "token", scope: DRIVE_SCOPE, state,
+        prompt: "consent", trigger_onepick: "true", mimetypes: "application/vnd.google-apps.spreadsheet",
+      });
+      if (user && user.emailAddress) query.set("login_hint", user.emailAddress);
+      leaveFor("https://accounts.google.com/o/oauth2/v2/auth?" + query);
+    }
+
+    function finishPickOnGoogle() {
+      if (!googleReply) return;
+      if (googleReply.has("error")) {
+        const cancelled = googleReply.get("error") === "access_denied";
+        return setAuthMessage(cancelled ? "No sheet was chosen. Sign in to try again."
+          : "Google couldn't finish choosing the sheet. Sign in and try again.", "warn");
+      }
+      driveGranted = (googleReply.get("scope") || "").split(" ").includes(DRIVE_SCOPE);
+      if (!driveGranted) {
+        return setAuthMessage("Allow access to the Google Drive files you use with this page, then sign in again.", "error");
+      }
+      const picked = (googleReply.get("picked_file_ids") || "").split(",")[0].trim();
+      startSession(googleReply.get("access_token"), /^[\w-]+$/.test(picked) ? picked : "");
+    }
+
+    // Each way of choosing is the other's fallback.
+    function choosers() {
+      return canLeavePage() && blocksPicker() ? [pickOnGoogle, pickSheet] : [pickSheet, pickOnGoogle];
     }
 
     async function pickSheet() {
@@ -1793,7 +1878,8 @@
       loadAll();
     }
 
-    $("pickBtn").addEventListener("click", pickSheet);
+    $("pickBtn").addEventListener("click", () => choosers()[0]());
+    $("pickOtherBtn").addEventListener("click", () => choosers()[1]());
     $("connectBack").addEventListener("click", () => showView("signedIn"));
     $("menuSwitchBtn").addEventListener("click", () => {
       toggleMenu();
@@ -4782,6 +4868,8 @@
     // The GIS script is async and may finish before or after this script runs.
     if (window.google && google.accounts && google.accounts.oauth2) gisLoaded();
     else $("gis").addEventListener("load", gisLoaded);
+
+    finishPickOnGoogle();
   </script>
 </body>
 
