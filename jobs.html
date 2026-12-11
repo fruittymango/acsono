@@ -1132,6 +1132,7 @@
     const API = "https://sheets.googleapis.com/v4/spreadsheets/";
     const COMPANIES = "Companies";
     const RUN_LOG = "Run log";
+    const ROLES = "Roles"; // job postings, in sheets that have no Companies tab
 
     const PRIORITIES = ["High", "Medium", "Low", "Avoid"];
     const STATUSES = ["Not checked", "No other openings", "Has other openings", "Applied", "Not interested"];
@@ -1825,6 +1826,69 @@
       $("signedIn").setAttribute("aria-busy", String(on));
     }
 
+    // ---- What kind of sheet is it? ----
+
+    // The sheet can't be used as it is; nothing from it is shown.
+    class SheetError extends Error { }
+
+    // First headings of each tab, in column order. Columns to the right are free for other uses.
+    const HEADERS = {
+      [COMPANIES]: ["Company", "Priority", "Status", "Role seen", "What they do", "Found via", "Post link", "Posted",
+        "Contact", "Careers page", "Last checked", "Applied on", "Notes"],
+      [RUN_LOG]: ["Date", "Company", "Type", "Title", "Link", "Fit", "Note"],
+    };
+
+    async function sheetTabs() {
+      const meta = await api("?fields=sheets.properties.title");
+      return (meta.sheets || []).map((s) => s.properties.title);
+    }
+
+    // "watchlist" (companies), "roles" (job postings) or null for any other sheet.
+    function detectMode(tabs) {
+      if (tabs.includes(COMPANIES)) return "watchlist";
+      if (tabs.includes(ROLES)) return "roles";
+      return null;
+    }
+
+    // Ignores capitals and anything in brackets, so "Fit (0-10)" counts as "Fit".
+    function headingName(text) {
+      return text.replace(/\([^)]*\)/g, "").trim().toLowerCase();
+    }
+
+    // Reading or writing by column is only safe when the headings are where we expect.
+    function checkHeaders(tab, range) {
+      const row = range && range.values && range.values[0] || [];
+      HEADERS[tab].forEach((want, i) => {
+        const found = cell(row, i);
+        if (headingName(found) === headingName(want)) return;
+        throw new SheetError("In the " + tab + " tab, column " + String.fromCharCode(65 + i) + " should be \"" + want +
+          "\" but is " + (found ? "\"" + found + "\"" : "empty") + ". Fix it in the sheet, then choose the sheet again.");
+      });
+    }
+
+    async function loadWatchlist(tabs) {
+      if (!tabs.includes(RUN_LOG)) throw new SheetError("This sheet has a Companies tab but no Run log tab.");
+      const query = [
+        rangeParam(quoted(COMPANIES) + "!A2:M"),
+        rangeParam(quoted(RUN_LOG) + "!A2:I"),
+        rangeParam(quoted(COMPANIES) + "!A1:M1"),
+        rangeParam(quoted(RUN_LOG) + "!A1:G1"),
+      ].join("&");
+      const data = await api("/values:batchGet?" + query);
+      const [companyRange, logRange, companyHead, logHead] = data.valueRanges || [];
+      checkHeaders(COMPANIES, companyHead);
+      checkHeaders(RUN_LOG, logHead);
+      companies = (companyRange && companyRange.values || [])
+        .map(toCompany)
+        .filter((c) => c.company);
+      runLog = (logRange && logRange.values || [])
+        .map(toLogEntry)
+        .filter((e) => e.date || e.company || e.title);
+      await loadDocs();
+      // Its own request: a missing Outreach tab would fail the whole batchGet.
+      await loadOutreach();
+    }
+
     async function loadAll() {
       setLoading(true);
       if (loaded) {
@@ -1834,21 +1898,14 @@
         showSkeletons();
       }
       try {
-        const query = [
-          rangeParam(quoted(COMPANIES) + "!A2:M"),
-          rangeParam(quoted(RUN_LOG) + "!A2:I"),
-        ].join("&");
-        const data = await api("/values:batchGet?" + query);
-        const [companyRange, logRange] = data.valueRanges || [];
-        companies = (companyRange && companyRange.values || [])
-          .map(toCompany)
-          .filter((c) => c.company);
-        runLog = (logRange && logRange.values || [])
-          .map(toLogEntry)
-          .filter((e) => e.date || e.company || e.title);
-        await loadDocs();
-        // Its own request: a missing Outreach tab would fail the whole batchGet.
-        await loadOutreach();
+        const tabs = await sheetTabs();
+        const mode = detectMode(tabs);
+        if (!mode) throw new SheetError("This doesn't look like a job-search sheet: it has no Companies or Roles tab.");
+        if (mode === "roles") {
+          clearData();
+          return await showAccessCheck(); // until the roles view is built
+        }
+        await loadWatchlist(tabs);
         $("loadMsg").textContent = "";
         loaded = true;
         renderAll();
@@ -1858,8 +1915,10 @@
           // Deleted, no longer shared, or chosen with a different Google account.
           clearData();
           showConnect(err.message + " Choose it again, or sign in with another account.", "warn");
-        } else if (!loaded && err.status === 400) showAccessCheck();
-        else if (loaded) $("loadMsg").textContent = err.message;
+        } else if (err instanceof SheetError) {
+          clearData();
+          showConnect(err.message, "error");
+        } else if (loaded) $("loadMsg").textContent = err.message;
         else showLoadError(err.message);
       } finally {
         setLoading(false);
