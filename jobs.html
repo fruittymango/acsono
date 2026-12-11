@@ -765,6 +765,8 @@
           <h2 id="menuAuthLabel">Sign in</h2>
         </button>
         <p id="menuUser" class="wrap faint mt-4" hidden></p>
+        <a id="menuPhoto" class="ext" target="_blank" rel="noopener noreferrer" hidden
+          href="https://myaccount.google.com/personal-info">Change photo in Google</a>
       </div>
       <div class="action-links">
         <a href="https://github.com/fruittymango" target="_blank">
@@ -1408,6 +1410,8 @@
       knownSheets = [];
       $("connectUser").hidden = true;
       $("menuUser").hidden = true;
+      $("menuPhoto").hidden = true;
+      $("menuPhoto").href = "https://myaccount.google.com/personal-info";
       $("accountBtn").hidden = true;
       $("accountBtn").replaceChildren();
       setSignInBusy(false);
@@ -1484,6 +1488,10 @@
       const name = user.displayName || user.emailAddress || "?";
       const initial = el("span", { text: [...name][0].toUpperCase(), attrs: { "aria-hidden": "true" } });
       const btn = $("accountBtn");
+      // With several Google accounts signed in, open the one used here.
+      $("menuPhoto").href = "https://myaccount.google.com/personal-info" +
+        (user.emailAddress ? "?authuser=" + encodeURIComponent(user.emailAddress) : "");
+      $("menuPhoto").hidden = false;
       btn.title = who;
       btn.setAttribute("aria-label", who + ". Open the menu");
       btn.replaceChildren(initial);
