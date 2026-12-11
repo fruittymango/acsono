@@ -948,6 +948,7 @@
                 id="count-companies" class="count"></span></button>
             <button id="tabbtn-news" class="tab" type="button" role="tab" data-tab="news">/ news<span id="count-news"
                 class="count"></span></button>
+            <button id="tabbtn-templates" class="tab" type="button" role="tab" data-tab="templates" hidden>/ templates</button>
             <button id="tabbtn-profile" class="tab" type="button" role="tab" data-tab="profile" hidden>/ profile</button>
           </nav>
           <div class="flex items-center gap-3 flex-none">
@@ -979,6 +980,11 @@
           <p class="text-sm muted wrap px-1">What applications can say about you. To change anything here, edit the Facts tab in
             the sheet.</p>
           <ul id="factsList" class="space-y-3"></ul>
+        </section>
+
+        <!-- On role sheets the email and letter composer is moved here from Documents -->
+        <section id="tab-templates" role="tabpanel" class="space-y-3" hidden>
+          <p id="templatesMsg" class="text-sm muted wrap px-1"></p>
         </section>
 
         <section id="tab-profile" role="tabpanel" class="space-y-3" hidden>
@@ -1192,12 +1198,12 @@
     const CHECK_OUTCOMES = ["Has other openings", "No other openings"];
     const TABS = ["overview", "contracts", "outreach", "documents", "companies", "news"];
     const TAB_LABELS = {
-      roles: "Roles", facts: "Facts", profile: "Profile",
+      roles: "Roles", facts: "Facts", templates: "Templates", profile: "Profile",
       overview: "Overview", contracts: "Contract & freelance", outreach: "Outreach",
       documents: "Documents", companies: "Companies", news: "News",
     };
-    const ROLES_TABS = ["roles", "facts", "documents", "profile"]; // for a sheet with Roles but no Companies
-    const ALL_TABS = ["roles", "facts", ...TABS, "profile"];
+    const ROLES_TABS = ["roles", "facts", "documents", "templates", "profile"]; // for a sheet with Roles but no Companies
+    const ALL_TABS = ["roles", "facts", ...TABS, "templates", "profile"];
     const DOCUMENTS = "Documents";
     // Documents columns A-H
     const DOC = { name: 0, kind: 1, link: 2, subject: 3, body: 4, updated: 5, notes: 6, industry: 7 };
@@ -1269,6 +1275,36 @@
     };
     const ROLE_VIA = [["direct", "Direct"], ["agency", "Agency"]];
     const ROLE_COMMUTE = [["near", "Near a station"], ["relocation", "Needs relocation"], ["unclear", "Commute unclear"]];
+    // Used on a role sheet that has no email or cover letter template of its own.
+    const STARTER_TEMPLATES = [
+      {
+        name: "Application email", kind: "Email", subject: "Application for [job title]: [Your name]",
+        notes: "A starter template. To use your own, add an Email row to the sheet's Documents tab.",
+        body: [
+          "Dear [Name],",
+          "I would like to apply for the [job title] position at [Company].",
+          "[two or three sentences on your experience that fits this role]",
+          "Your advert mentions [one concrete thing from the ad]. [one sentence on where you have done this]",
+          "My CV is attached, and I can be reached on [Your phone]. Thank you for considering my application.",
+          "Kind regards,\n[Your name]",
+        ].join("\n\n"),
+      },
+      {
+        name: "Cover letter (text)", kind: "Cover letter", subject: "",
+        notes: "A starter template, for ads that ask for a cover letter. To use your own, add a Cover letter row to the sheet's Documents tab.",
+        body: [
+          "[Date]", "[Company]", "Dear [Name],", "Re: Application for [job title]",
+          "I am applying for the [job title] position at [Company].",
+          "[two or three sentences on your experience that fits this role]",
+          "Your advert asks for [one concrete thing from the ad]. [one or two sentences on where you have done this]",
+          "[one sentence on why you want to work here]",
+          "Thank you for considering my application. My CV is attached, and I can be reached on [Your phone] or [Your email].",
+          "Yours sincerely,\n[Your name]",
+        ].join("\n\n"),
+      },
+    ];
+    // A line that ends a letter, such as "Kind regards,"
+    const SIGN_OFF = /^((kind|warm|best) )?regards,?$|^(yours )?(sincerely|faithfully|truly),?$/i;
     // Paragraph suggested for a draft, from the role's title; first match wins.
     const ROLE_PARAGRAPHS = [
       [/payroll/i, "Payroll"],
@@ -2051,7 +2087,10 @@
 
     function renderAll() {
       $("composer").hidden = rolesOnly() && !docs.some(isTextTemplate);
+      const home = rolesOnly() ? $("tab-templates") : $("docList").parentElement.parentElement;
+      if ($("composer").parentElement !== home) home.append($("composer"));
       if (rolesOnly()) {
+        $("templatesMsg").textContent = docsError || "Choose a role and the details are filled in for you.";
         renderDocs();
         renderComposerOptions();
       }
@@ -2724,16 +2763,17 @@
     // ---- Roles tab: job postings found by a scheduled search ----
 
     async function loadRoles(tabs) {
-      const hasLog = tabs.includes(SEARCH_LOG);
+      // Some role sheets call it "Run log", which on a watchlist is something else.
+      const logTab = [SEARCH_LOG, tabs.includes(COMPANIES) ? "" : RUN_LOG].find((t) => t && tabs.includes(t));
       const ranges = [quoted(ROLES) + "!A1:M1", quoted(ROLES) + "!A2:M"];
-      if (hasLog) ranges.push(quoted(SEARCH_LOG) + "!A1:D1", quoted(SEARCH_LOG) + "!A2:D");
+      if (logTab) ranges.push(quoted(logTab) + "!A1:D1", quoted(logTab) + "!A2:D");
       const data = await api("/values:batchGet?" + ranges.map(rangeParam).join("&"));
       const [roleHead, roleRange, logHead, logRange] = data.valueRanges || [];
       checkHeaders(ROLES, roleHead);
       roles = (roleRange && roleRange.values || []).map(toRole).filter((r) => r.role || r.employer);
       rolesError = "";
       lastSearch = null;
-      if (hasLog) {
+      if (logTab) {
         try {
           checkHeaders(SEARCH_LOG, logHead);
           lastSearch = latestSearch(logRange && logRange.values || []);
@@ -3642,8 +3682,15 @@
       const result = hasTab ? await loadTab(tabs, DOCUMENTS, "A:H", toDoc) : { rows: [], error: "" };
       docs = result.rows.filter((d) => d.name);
       docsError = result.error;
-      docsEmpty = hasTab ? "There's no CV in the sheet's Documents tab yet. Add a row with CV in both the Name and Kind columns."
-        : "This sheet has no Documents tab. Add one to keep your CV here.";
+      docsEmpty = "This sheet has no Documents tab. Add one to keep your CV here.";
+      if (docsError) return;
+      const blank = { name: "", kind: "", link: "", subject: "", body: "", updated: "", notes: "", industry: "" };
+      for (const t of STARTER_TEMPLATES) {
+        const letter = t.kind !== "Email";
+        if (!docs.some((d) => isTextTemplate(d) && isLetter(d) === letter)) docs.push({ ...blank, ...t });
+      }
+      // Offers Upload CV before there's a row for it; saving adds the row.
+      if (hasTab && !docs.some(isCv)) docs.unshift({ ...blank, name: "CV", kind: "CV", missing: true });
     }
 
     function isCv(d) {
@@ -3897,7 +3944,7 @@
         }
         const uploaded = (id && await driveUpload(file, id)) || await driveUpload(file);
         const link = uploaded.webViewLink || "https://drive.google.com/file/d/" + uploaded.id + "/view";
-        const row = await findDocRow(name);
+        const row = await findDocRow(name, true);
         const today = todayIso();
         await writeCells([
           [quoted(DOCUMENTS) + "!C" + row, link],
@@ -3918,13 +3965,24 @@
     }
 
     // Re-reads names first: the sheet may have been edited or re-sorted.
-    async function findDocRow(name) {
+    // addMissing: on a role sheet, add the CV row if there isn't one yet; otherwise 0 means that.
+    async function findDocRow(name, addMissing) {
       const rows = await getRange(quoted(DOCUMENTS) + (rolesOnly() ? "!A:H" : "!A:A"));
       if (rolesOnly()) checkHeaders(DOCUMENTS, { values: rows }, "refresh");
       const matches = [];
       rows.forEach((row, i) => {
-        if (i > 0 && String(row[0] || "").trim() === name) matches.push(i + 1);
+        if (i > 0 && String(row[0] || "").trim() === name && (!rolesOnly() || cell(row, 1).toLowerCase() === "cv")) matches.push(i + 1);
       });
+      const target = docs.find((d) => d.name === name);
+      if (rolesOnly() && !matches.length && target && target.missing) {
+        if (!addMissing) return 0;
+        await api("/values/" + encodeURIComponent(quoted(DOCUMENTS) + "!A:H") + ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS", {
+          method: "POST",
+          body: JSON.stringify({ values: [["CV", "CV", "", "", "", "", "", ""]] }),
+        });
+        target.missing = false;
+        return findDocRow(name);
+      }
       if (matches.length !== 1) {
         throw new Error(matches.length ? "\"" + name + "\" appears more than once in Documents."
           : "\"" + name + "\" is no longer in Documents. Refresh and try again.");
@@ -3942,7 +4000,7 @@
       docState.set(name, { editing: true, saving: true });
       renderDocs();
       try {
-        const row = await findDocRow(name);
+        const row = await findDocRow(name, true);
         const today = todayIso();
         await writeCells([
           [quoted(DOCUMENTS) + "!C" + row, link],
@@ -4147,8 +4205,18 @@
     }
 
     function fillTemplate(text) {
-      return expandTemplate(text).replace(/\[([^\]\n]+)\]/g,
-        (whole, key) => (key === INDUSTRY_SLOT ? "" : fillValue(key)) || whole);
+      return expandTemplate(text).replace(/\[([^\]\n]+)\]/g, (whole, key, at, all) => {
+        if (rolesOnly() && key.trim().toLowerCase() === "signature") return signatureAfter(all.slice(0, at)) || whole;
+        return (key === INDUSTRY_SLOT ? "" : fillValue(key)) || whole;
+      });
+    }
+
+    // Leaves out the signature's own "Kind regards," when the template has already said it.
+    function signatureAfter(before) {
+      const lines = fillValue("Signature").split("\n");
+      const last = before.trimEnd().split("\n").pop().trim();
+      if (lines.length > 1 && SIGN_OFF.test(last) && SIGN_OFF.test(lines[0].trim())) lines.shift();
+      return lines.join("\n").trim();
     }
 
     function currentTemplate() {
@@ -4238,9 +4306,7 @@
           emailFill[key] = input.value;
           updateEmailText();
         });
-        const hint = rolesOnly() && /from the ad/i.test(key)
-          ? el("span", { class: "block text-xs faint", text: "Then finish the sentence after it in the text below." }) : null;
-        return el("label", { class: "space-y-1" }, [el("span", { class: "label", text: key }), input, hint]);
+        return el("label", { class: "space-y-1" }, [el("span", { class: "label", text: key }), input]);
       }));
       updateEmailText();
     }
@@ -4578,7 +4644,7 @@
     }
 
     function draftForRole(key) {
-      goToTab("documents");
+      goToTab("templates");
       // Back to a draft that's already started: keep what's been typed.
       if ($("emailCompany").value !== key) {
         const email = docs.find(isEmailDoc);

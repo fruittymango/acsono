@@ -105,6 +105,7 @@ One set of code for both modes. The differences below apply to roles mode only; 
 | `[Signature]` | Profile `Signature`, else "Kind regards," and the name on a new line |
 
 - A Profile key that's missing or blank leaves its placeholder in the text. Keys match whatever their capitals; if one appears twice, the first with a value wins.
+- If the template already ends with "Kind regards," or similar just before `[Signature]`, the signature leaves its own out.
 - `[Signature]` gets no input field, because a one-line field would lose its line break.
 
 **Suggested paragraph.** The first rule that matches the title, and only if the sheet has that Industry value:
@@ -121,7 +122,7 @@ No match: nothing is chosen, and the draft can't be sent until one is. `INDUSTRY
 
 **Unfilled placeholders.** While any `[...]` is left in the subject or body, every way out is off: Copy subject, Copy body, Open in Gmail, Print and Download Word. The message lists what's left, and the empty fields are outlined. (A text box can't highlight single words inside it.)
 
-- The sentence after `[one concrete thing from the ad]` isn't in brackets, so it can't be checked. A reminder under the field covers it.
+**Templates tab.** On role sheets the composer sits in its own tab, and Documents keeps the CV. A sheet with no email or cover letter template gets a neutral starter one, built into the page.
 
 **Read-only templates.** Edit template is hidden. The CV row keeps Upload CV and Update link, which write Link (C) and Updated (F). No other row has buttons that write.
 
@@ -134,7 +135,8 @@ The dashboard writes these in roles mode:
 | Role status | `Roles!L` | Link, or Employer + Role + Date found if Link is empty |
 | Role notes | `Roles!M` | Same |
 | Paused/Active | `Profile!B` | The one row with `Status` in column A |
-| CV link and date | `Documents!C`, `Documents!F` | Name |
+| CV link and date | `Documents!C`, `Documents!F` | Name, where Kind is CV |
+| CV row, only if there is none | New row in `Documents` | - |
 
 For every write:
 
