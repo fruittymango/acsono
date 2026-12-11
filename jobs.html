@@ -964,8 +964,8 @@
             <button id="roleSoon" class="btn whitespace-normal" type="button" aria-pressed="false">Closing within 7 days</button>
           </div>
           <div id="roleCount" class="text-xs faint px-1"></div>
+          <div id="roleMsg" class="text-sm px-1 flex flex-wrap items-center gap-2" role="status"></div>
           <ul id="rolesList" class="space-y-3"></ul>
-          <div id="writeTest" class="text-xs space-y-2 px-1"></div>
         </section>
 
         <section id="tab-overview" role="tabpanel" class="space-y-5">
@@ -1281,6 +1281,8 @@
     let rolesError = "";
     let lastSearch = null; // { date, added } from the Search log
     let roleSoonOnly = false;
+    let roleMoved = null; // { key, title, from, to } after a status change took a role off the list, or { error }
+    const roleState = new Map(); // roleKey -> { saving, error, draft, base, conflict }
     let contractFilter = "open";
     const contractState = new Map(); // logKey -> { saving, error }
 
@@ -1494,6 +1496,8 @@
       roles = [];
       rolesError = "";
       lastSearch = null;
+      roleState.clear();
+      roleMoved = null;
       resetRoleFilters();
       $("lastSearch").hidden = true;
       setSections(TABS);
@@ -1501,7 +1505,7 @@
         "count-companies", "count-news", "count-contracts", "manageList", "manageCount", "manageMsg", "addMsg",
         "docList", "docQuick", "emailTemplate", "emailCompany", "emailIndustry", "emailFields", "emailMsg",
         "quickFilters", "viewHint", "contractFilters", "outreachList", "outreachChips", "outreachCount", "outreachMsg", "count-outreach",
-        "rolesList", "roleCount", "count-roles", "lastSearch", "writeTest"]) $(id).replaceChildren();
+        "rolesList", "roleCount", "count-roles", "lastSearch", "roleMsg"]) $(id).replaceChildren();
       $("outreachMsg").hidden = true;
       $("outreachSearch").value = "";
       docs = [];
@@ -1720,26 +1724,6 @@
       toggleMenu();
       showConnect();
     });
-
-    // TEMPORARY test for sheets somebody else owns, until saving is built for roles.
-    function renderWriteTest() {
-      const result = el("p", { class: "faint wrap", attrs: { role: "status" } });
-      const test = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Test a write" })]);
-      test.addEventListener("click", async () => {
-        test.disabled = true;
-        try {
-          // Writes the Notes heading back over itself, so nothing changes in the sheet.
-          const [[heading] = []] = await getRange(quoted(ROLES) + "!M1");
-          if (heading !== "Notes") throw new Error("Roles M1 isn't \"Notes\", so nothing was written.");
-          await writeCells([[quoted(ROLES) + "!M1", heading]]);
-          result.textContent = "Write worked. Nothing in the sheet changed.";
-        } catch (err) {
-          result.textContent = "Write failed: " + err.message + (err.status ? " (" + err.status + ")" : "");
-        }
-        test.disabled = false;
-      });
-      $("writeTest").replaceChildren(test, result);
-    }
 
     // ---- Sheets API ----
 
@@ -2800,8 +2784,12 @@
       $("roleSoon").classList.toggle("btn-active", on);
     }
 
-    for (const id of ["roleStatus", "roleVia", "roleCommute"]) $(id).addEventListener("change", renderRoles);
+    for (const id of ["roleStatus", "roleVia", "roleCommute"]) $(id).addEventListener("change", () => {
+      roleMoved = null;
+      renderRoles();
+    });
     $("roleSoon").addEventListener("click", () => {
+      roleMoved = null;
       setRoleSoon(!roleSoonOnly);
       renderRoles();
     });
@@ -2813,12 +2801,13 @@
       $("lastSearch").hidden = !lastSearch;
       $("lastSearch").textContent = !lastSearch ? "" : "Last search: " + lastSearch.date +
         (!added ? "" : /^\d+$/.test(added) ? ", " + added + (added === "1" ? " new role" : " new roles") : ", " + added);
-      renderWriteTest();
+
+      renderRoleMoved();
 
       const list = visibleRoles();
       $("roleCount").textContent = roles.length ? list.length + " of " + roles.length + " roles" : "";
       if (list.length) {
-        $("rolesList").replaceChildren(...list.map(roleCard));
+        keepNotesFocus(() => $("rolesList").replaceChildren(...list.map(roleCard)));
         return;
       }
       const filtered = roleSoonOnly || ["roleStatus", "roleVia", "roleCommute"].some((id) => $(id).value);
@@ -2836,6 +2825,30 @@
       $("rolesList").replaceChildren(el("li", { class: "panel p-4 flex flex-wrap items-center justify-between gap-3" }, [
         el("span", { class: "text-sm wrap " + (rolesError ? "error-text" : "muted"), text }), reset,
       ]));
+    }
+
+    // Redrawing the list mustn't interrupt somebody typing notes.
+    function keepNotesFocus(redraw) {
+      const box = document.activeElement;
+      const key = box && box.dataset.roleNotes;
+      const { selectionStart, selectionEnd } = box || {};
+      redraw();
+      if (key === undefined) return;
+      const again = [...$("rolesList").querySelectorAll("textarea")].find((t) => t.dataset.roleNotes === key);
+      if (!again) return;
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(selectionStart, selectionEnd);
+    }
+
+    // A status change can take a role off the list, so say where it went.
+    function renderRoleMoved() {
+      $("roleMsg").replaceChildren();
+      if (!roleMoved) return;
+      const { key, title, from, to, error } = roleMoved;
+      if (error) return $("roleMsg").append(el("span", { class: "error-text wrap", text: error }));
+      const undo = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [icon("undo"), el("span", { text: "Undo" })]);
+      undo.addEventListener("click", () => setRoleStatus(key, from));
+      $("roleMsg").append(el("span", { class: "muted wrap", text: title + " moved to " + to + "." }), undo);
     }
 
     function closingChip(r) {
@@ -2862,14 +2875,161 @@
             el("dt", { class: "faint inline", text: label + ": " }), el("dd", { class: "inline", text: value }),
           ]))),
           r.why ? el("p", { class: "mt-2 text-sm wrap", text: r.why }) : null,
-          r.notes ? el("p", { class: "mt-2 text-xs muted wrap", attrs: { style: "white-space: pre-line" }, text: r.notes }) : null,
           dates ? el("p", { class: "mt-2 text-xs faint wrap", text: dates }) : null,
         ]),
-        el("div", { class: "flex flex-wrap items-center justify-end gap-1.5 pt-3 border-t", attrs: { style: "border-color: var(--divider)" } }, [
-          apply ? extLink(apply, "View and apply", "open_in_new", "btn-primary")
-            : el("span", { class: "text-xs faint", text: "No link to apply" }),
+        el("div", { class: "pt-3 border-t space-y-3", attrs: { style: "border-color: var(--divider)" } }, [
+          el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, [
+            roleStatusMenu(r),
+            apply ? extLink(apply, "View and apply", "open_in_new", "btn-primary")
+              : el("span", { class: "text-xs faint", text: "No link to apply" }),
+          ]),
+          roleNotes(r),
+          roleFeedback(r),
         ]),
       ]);
+    }
+
+    function roleStatusMenu(r) {
+      const key = roleKey(r);
+      const select = el("select", { class: "field status-menu", attrs: { "aria-label": "Status of " + (r.role || r.employer) } });
+      for (const status of ROLE_STATUSES.includes(r.status) ? ROLE_STATUSES : [r.status, ...ROLE_STATUSES]) {
+        select.appendChild(el("option", { text: status, attrs: { value: status } }));
+      }
+      select.value = r.status;
+      select.disabled = !!(roleState.get(key) || {}).saving;
+      select.addEventListener("change", () => setRoleStatus(key, select.value));
+      return select;
+    }
+
+    // What's typed is kept in roleState until it's saved, so filters and refreshes don't lose it.
+    function roleNotes(r) {
+      const key = roleKey(r);
+      const state = roleState.get(key) || {};
+      const text = state.draft ?? r.notes;
+      const box = el("textarea", {
+        class: "field w-full mt-1",
+        attrs: { rows: String(Math.min(8, Math.max(2, text.split("\n").length))) },
+      });
+      box.value = text;
+      box.dataset.roleNotes = key;
+      box.readOnly = !!state.saving;
+
+      const save = el("button", { class: "btn btn-sm btn-primary", attrs: { type: "button" } },
+        [icon("save"), el("span", { text: state.conflict === undefined ? "Save notes" : "Save mine instead" })]);
+      save.disabled = !!state.saving;
+      save.addEventListener("click", () => saveRoleNotes(key));
+      const cancel = el("button", { class: "btn btn-sm", attrs: { type: "button" } }, [el("span", { text: "Discard" })]);
+      cancel.disabled = !!state.saving;
+      cancel.addEventListener("click", () => {
+        roleState.delete(key);
+        renderRoles();
+      });
+      const buttons = el("div", { class: "mt-2 flex flex-wrap gap-1.5" }, [save, cancel]);
+      buttons.hidden = state.draft === undefined;
+
+      box.addEventListener("input", () => {
+        const now = roleState.get(key) || {};
+        // base: the sheet's notes when typing started, to spot changes made there since.
+        if (now.draft === undefined) now.base = r.notes;
+        now.draft = box.value;
+        roleState.set(key, now);
+        buttons.hidden = false;
+      });
+
+      return el("div", {}, [
+        el("label", { class: "block" }, [el("span", { class: "label", text: "Notes" }), box]),
+        state.conflict === undefined ? null : el("p", {
+          class: "mt-2 text-xs muted wrap", attrs: { style: "white-space: pre-line" },
+          text: "In the sheet now: " + (state.conflict || "(empty)"),
+        }),
+        buttons,
+      ]);
+    }
+
+    function roleFeedback(r) {
+      const state = roleState.get(roleKey(r)) || {};
+      if (state.saving) return el("p", { class: "faint text-xs", text: "Saving…", attrs: { role: "status" } });
+      if (state.error) return el("p", { class: "text-xs error-text wrap", text: state.error, attrs: { role: "alert" } });
+      return null;
+    }
+
+    // ---- Roles writes ----
+    // Only Status (L) and Notes (M), on a row found again right before writing:
+    // the scheduled search adds rows, and people sort the sheet.
+
+    function roleKey(r) {
+      return [normLink(r.link), r.employer, r.role, r.date].join("\u0000");
+    }
+
+    async function findRoleRow(r) {
+      const rows = await getRange(quoted(ROLES) + "!A:M");
+      checkHeaders(ROLES, { values: rows });
+      const want = normLink(r.link);
+      const sameRole = (x) => x.employer === r.employer && x.role === r.role && x.date === r.date;
+      let matches = rows.map((row, i) => ({ ...toRole(row), rowNumber: i + 1 })).slice(1)
+        .filter((x) => want ? normLink(x.link) === want : sameRole(x));
+      // Several roles can share one link, such as a general careers page.
+      if (want && matches.length > 1) matches = matches.filter(sameRole);
+      if (!matches.length) throw new Error("This role isn't in the sheet any more, so nothing was saved. Refresh and try again.");
+      if (matches.length > 1) throw new Error("This role is in the sheet more than once, so nothing was saved. Remove the copy, then refresh.");
+      return matches[0];
+    }
+
+    // Runs one save for a role, showing progress and errors on its card.
+    async function saveRole(key, work) {
+      const r = roles.find((x) => roleKey(x) === key);
+      if (!r || (roleState.get(key) || {}).saving) return;
+      const { draft, base } = roleState.get(key) || {};
+      roleState.set(key, { draft, base, saving: true });
+      roleMoved = null;
+      renderRoles();
+      try {
+        await work(r);
+        roleState.set(key, { ...roleState.get(key), saving: false });
+      } catch (err) {
+        if (!accessToken) return; // signed out on 401
+        const error = err.status === 403 ? "This Google account can't change the sheet. Ask its owner for edit access." : err.message;
+        roleState.set(key, { ...roleState.get(key), saving: false, error });
+        // An undo can fail for a role whose card isn't on show.
+        if (!visibleRoles().some((x) => roleKey(x) === key)) roleMoved = { error };
+      }
+      renderRoles();
+    }
+
+    // A refresh may have replaced the role while it was saving.
+    function updateRole(key, values) {
+      for (const r of roles) if (roleKey(r) === key) Object.assign(r, values);
+    }
+
+    function setRoleStatus(key, status) {
+      return saveRole(key, async (r) => {
+        const from = r.status;
+        const { rowNumber } = await findRoleRow(r);
+        await writeCells([[quoted(ROLES) + "!L" + rowNumber, status]]);
+        updateRole(key, { status });
+        if (!visibleRoles().some((x) => roleKey(x) === key)) {
+          roleMoved = { key, title: r.role || r.employer, from, to: status };
+        }
+      });
+    }
+
+    function saveRoleNotes(key) {
+      return saveRole(key, async (r) => {
+        const state = roleState.get(key);
+        if (state.draft === undefined) return;
+        const same = (a, b) => a.replace(/\r\n?/g, "\n").trim() === b.replace(/\r\n?/g, "\n").trim();
+        const draft = state.draft.trim();
+        const { rowNumber, notes } = await findRoleRow(r);
+        if (!same(notes, state.base) && !same(notes, draft)) {
+          updateRole(key, { notes });
+          // Saving again replaces what's there now, which they've been shown.
+          roleState.set(key, { ...state, base: notes, conflict: notes });
+          throw new Error("These notes changed in the sheet while you were typing, so yours weren't saved.");
+        }
+        if (!same(notes, draft)) await writeCells([[quoted(ROLES) + "!M" + rowNumber, draft]]);
+        updateRole(key, { notes: draft });
+        roleState.set(key, { saving: true });
+      });
     }
 
     // ---- Outreach tab: prospects found by the outreach skill ----
