@@ -160,6 +160,43 @@
       background-color: var(--fg);
     }
 
+    .menu-body .menu-content h2 {
+      font-size: 2rem;
+      margin-bottom: 0;
+      padding: 0.35rem 0;
+    }
+
+    .menu-content .menu-item h2 {
+      color: var(--muted);
+    }
+
+    .menu-content .menu-item:hover h2,
+    .menu-content .menu-item[aria-current] h2 {
+      color: var(--fg);
+    }
+
+    #menuTabs {
+      margin-bottom: 0.75rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--divider);
+    }
+
+    @media (max-width: 992px) {
+      .menu-body .menu-content h2 {
+        font-size: 1.25rem;
+      }
+
+      .menu-body .menu-content {
+        justify-content: flex-start;
+        gap: 1.5rem;
+      }
+
+      .menu-body .menu-content .pages {
+        flex: none;
+        width: 100%;
+      }
+    }
+
     /* Keep Sign out reachable on short screens */
     .menu-body .menu-content {
       min-height: 0;
@@ -775,7 +812,7 @@
   <div class="main max-h-screen overflow-hidden scrollbar-none">
     <div class="top-bar">
       <p class="logo">
-        <a href="/"><span>acsono</span></a>
+        <a id="logoLink" href="/jobs"><span>acsono</span></a>
       </p>
       <button id="accountBtn" class="theme-toggle account" type="button" hidden></button>
       <button id="themeBtn" class="theme-toggle" type="button">
@@ -793,30 +830,7 @@
 
     <div class="menu-content">
       <div class="pages">
-        <a href="/">
-          <button class="menu-item">
-            <span></span>
-            <h2>Home</h2>
-          </button>
-        </a>
-        <a href="/about">
-          <button class="menu-item">
-            <span></span>
-            <h2>Overview</h2>
-          </button>
-        </a>
-        <a href="/about#work">
-          <button class="menu-item">
-            <span></span>
-            <h2>Work</h2>
-          </button>
-        </a>
-        <a href="/about#contact">
-          <button class="menu-item">
-            <span></span>
-            <h2>Connect</h2>
-          </button>
-        </a>
+        <div id="menuTabs" hidden></div>
         <button id="menuSwitchBtn" class="menu-item" type="button" hidden>
           <span></span>
           <h2>Switch sheet</h2>
@@ -825,26 +839,12 @@
           <span></span>
           <h2 id="menuAuthLabel">Sign in</h2>
         </button>
-        <p id="menuUser" class="wrap faint mt-4" hidden></p>
+      </div>
+      <div class="action-links">
+        <p id="menuUser" class="wrap faint" hidden></p>
         <a id="menuPhoto" class="ext" target="_blank" rel="noopener noreferrer" hidden
           href="https://myaccount.google.com/personal-info">Change photo in Google</a>
       </div>
-      <div class="action-links">
-        <a href="https://github.com/fruittymango" target="_blank">
-          <button class="link">
-            <p>GitHub</p>
-            <span class="material-icons">arrow_outward</span>
-          </button>
-        </a>
-        <a href="https://www.linkedin.com/in/isaac-mogano/" target="_blank"><button class="link">
-            <p>LinkedIn</p>
-            <span class="material-icons">arrow_outward</span>
-          </button>
-        </a>
-
-        <p class="email-address">email<span>kaymogano@gmail.com</span></p>
-      </div>
-      <div class="place-holder"></div>
     </div>
 
     <div class="content jobs-scroll overflow-y-auto overflow-x-hidden scroll-smooth pb-10">
@@ -1153,6 +1153,10 @@
     // Statuses that are the outcome of a check, so setting them also stamps Last checked.
     const CHECK_OUTCOMES = ["Has other openings", "No other openings"];
     const TABS = ["overview", "contracts", "outreach", "documents", "companies", "news"];
+    const TAB_LABELS = {
+      overview: "Overview", contracts: "Contract & freelance", outreach: "Outreach",
+      documents: "Documents", companies: "Companies", news: "News",
+    };
     const DOCUMENTS = "Documents";
     // Documents columns A-H
     const DOC = { name: 0, kind: 1, link: 2, subject: 3, body: 4, updated: 5, notes: 6, industry: 7 };
@@ -1427,6 +1431,7 @@
     // Shows one of the three views: "signedOut", "connect" or "signedIn".
     function showView(name) {
       for (const id of ["signedOut", "connect", "signedIn"]) $(id).classList.toggle("hidden", id !== name);
+      $("menuTabs").hidden = name !== "signedIn"; // the sections only exist once a sheet is open
     }
 
     // Forgets everything read from the connected sheet.
@@ -1915,6 +1920,8 @@
         $("tab-" + t).hidden = !active;
         $("tabbtn-" + t).classList.toggle("tab-active", active);
         $("tabbtn-" + t).setAttribute("aria-selected", String(active));
+        if (active) $("menutab-" + t).setAttribute("aria-current", "page");
+        else $("menutab-" + t).removeAttribute("aria-current");
       }
       document.querySelector(".jobs-scroll").scrollTop = 0;
       $("tabStrip").scrollLeft = $("tabbtn-" + name).offsetLeft;
@@ -1926,6 +1933,25 @@
         showTab(t);
       });
     }
+
+    // The same sections in the menu, where they're all visible on a phone.
+    $("menuTabs").replaceChildren(...TABS.map((t) => {
+      const btn = el("button", { class: "menu-item", attrs: { id: "menutab-" + t, type: "button" } },
+        [el("span"), el("h2", { text: TAB_LABELS[t] })]);
+      btn.addEventListener("click", () => {
+        toggleMenu();
+        goToTab(t);
+      });
+      return btn;
+    }));
+
+    // Once signed in, the logo goes to the first section: following its link would sign you out.
+    $("logoLink").addEventListener("click", (e) => {
+      if (!accessToken) return;
+      e.preventDefault();
+      if (document.body.classList.contains("menu-body")) toggleMenu();
+      goToTab(TABS[0]);
+    });
 
     showTab(location.hash.slice(1));
 
